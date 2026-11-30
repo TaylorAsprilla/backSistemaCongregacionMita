@@ -10,7 +10,7 @@ Este cron job notifica automáticamente a los usuarios con permiso de **APROBADO
 
 - **Frecuencia**: Semanal
 - **Día**: Todos los lunes
-- **Hora**: 9:00 AM en la zona horaria del servidor (no hay zona explícita configurada)
+- **Hora**: 9:00 AM UTC (`timezone: "UTC"` explícito; antes se usaba la zona del servidor, ver "Zona horaria" más abajo)
 - **Expresión Cron**: `0 9 * * 1`
 - **Entorno**: solo se programa con `NODE_ENV=production`; el servidor debe estar ejecutándose a esa hora. No recupera ejecuciones perdidas.
 
@@ -44,6 +44,7 @@ Solo se envían emails cuando:
 - Hay solicitudes pendientes en las congregaciones asignadas
 - El aprobador tiene email configurado
 - No hay errores en el proceso de envío
+- El aprobador todavía no recibió el resumen de esa semana ISO (marca en `cron_envio`, ver "Varias instancias")
 
 Se exige que el servidor SMTP acepte el mensaje antes de registrar el envío como exitoso. Esto no garantiza entrega en la bandeja de entrada: deben revisarse también los registros del proveedor, rebotes y spam. Los errores se registran por aprobador y no impiden continuar con los demás; la ejecución termina con error si hubo fallos.
 
@@ -170,6 +171,7 @@ El cron requiere las siguientes tablas:
 - `pais`
 - `congregacion`
 - `campo`
+- `cron_envio` (migración 019; opcional: sin ella se envía sin control de duplicados)
 
 ## ⚠️ Consideraciones
 
@@ -221,3 +223,73 @@ El cron requiere las siguientes tablas:
 - Errores de conexión a base de datos
 - Problemas en envío de emails
 - Tiempo de ejecución excesivo
+
+---
+
+# Varias instancias: bloqueo y marca de envío
+
+Los crons se programan en cada proceso del backend. Con más de una instancia, dos mecanismos evitan trabajo y correos repetidos:
+
+## Bloqueo (`bloqueo.ts`)
+
+`conBloqueo(nombre, fn)` ejecuta `fn` solo si obtiene el bloqueo de MySQL `GET_LOCK(nombre, 0)`; si otra instancia lo tiene, la tarea se omite. El bloqueo se adquiere y se libera en una misma conexión dedicada del pool (GET_LOCK pertenece a la conexión), sin transacción abierta, y se libera siempre en `finally`. Si no se puede confirmar la liberación, la conexión se destruye en lugar de volver al pool.
+
+| Cron | Bloqueo |
+| --- | --- |
+| `notifyExpiration.ts` | `cron-notify-expiration-cmar-live` |
+| `notifyPendingRequests.ts` | `cron-notify-pending-requests-cmar-live` |
+| `cleanExpiredSessions.ts` | `cron-clean-expired-sessions-cmar-live` |
+
+## Marca de envío (`marcaEnvio.ts`, tabla `cron_envio`)
+
+El bloqueo no basta si una instancia termina antes de que otra empiece (reloj desfasado) o si el proceso se reinicia. Por eso cada aviso se reserva antes de enviarse con `INSERT IGNORE` en `cron_envio` (clave única `tarea + referencia + marca`) y solo se envía si la marca se insertó:
+
+| Tarea | Referencia | Marca |
+| --- | --- | --- |
+| `caducidad-aviso` | `solicitud:<id>` | `dias:<umbral>:<fecha de caducidad>` |
+| `solicitudes-pendientes-semanal` | `aprobador:<id>` | semana ISO, p. ej. `2026-W49` |
+
+- Si el envío falla, la marca se retira para que otra ejecución pueda reintentarlo.
+- Si la tabla no existe (migración `019-cron-envio.sql` pendiente), se registra un aviso en el log y se envía como antes, sin control de duplicados.
+- La tabla no guarda correos ni contenido de mensajes. El cron de limpieza borra las marcas con más de 400 días.
+
+## Caducidad de accesos (`notifyExpiration.ts`)
+
+- Diario a las 15:00 UTC, solo con `NODE_ENV=production`.
+- Avisos previos a 15, 8, 5, 2 y 1 días, uno por solicitud y umbral.
+- Al caducar: primero se confirman en una transacción corta el vaciado de `login`, el borrado de permisos y el estado `CADUCADA`; después se envían los correos. Un fallo de correo no revierte ni repite el cambio de estado.
+- Solo se cargan del usuario el id, los nombres y el correo (nunca `password` ni `resetToken`).
+- Pruebas sin envío real: `node --test tests/notify-expiration.test.cjs`
+
+## Zona horaria
+
+Todos los `cron.schedule` declaran `timezone: "UTC"`. `notifyExpiration` (15:00) y `notifyPendingRequests` (lunes 9:00) no la declaraban y usaban la zona del servidor; se fijó UTC, que no cambia la hora efectiva si el servidor ya corre en UTC (lo habitual en Elastic Beanstalk). **Pendiente de confirmar con el responsable del despliegue**: si el servidor tuviera otra zona configurada (variable `TZ`), hay que ajustar la hora del patrón para conservar la hora real de envío.
+
+---
+
+# Limpieza diaria de sesiones (`cleanExpiredSessions.ts`)
+
+- **Frecuencia**: diaria a las 06:15 UTC, solo con `NODE_ENV=production`, con bloqueo entre instancias.
+- **Registro**: el cron se activa al importarlo en `src/server.model.ts` (`import "./crons/cleanExpiredSessions";`), igual que los demás.
+
+Borra por lotes (lectura de claves primarias con `LIMIT` y borrado por clave, para no bloquear filas que no se eliminan):
+
+| Tabla | Qué se borra | Retención por defecto |
+| --- | --- | --- |
+| `userSession` | Sesiones invalidadas, o vencidas (`expiresAt`) aunque nunca se invalidaran (p. ej. QR) | 30 días (`SESION_RETENCION_DIAS`, mínimo 2: el listado de sesiones usa las últimas 48 horas) |
+| `desafioAccesoQr` | Desafíos con `fechaExpiracion` vencida (índice `idx_desafio_qr_expiracion`) | 7 días (`DESAFIO_QR_RETENCION_DIAS`) |
+| `cron_envio` | Marcas de envío antiguas | 400 días |
+
+No borra `ubicacionConexion`, `qrAccesos` ni tablas de auditoría: su retención es una decisión del dueño del sistema.
+
+Variables de entorno opcionales (`src/config/sesiones.config.ts`):
+
+| Variable | Por defecto | Uso |
+| --- | --- | --- |
+| `SESION_ACTIVIDAD_INTERVALO_MIN` | 5 | Minutos mínimos entre escrituras de `lastActivityAt` por sesión |
+| `SESION_RETENCION_DIAS` | 30 | Días que se conservan las sesiones vencidas o invalidadas |
+| `DESAFIO_QR_RETENCION_DIAS` | 7 | Días que se conservan los desafíos QR vencidos |
+| `SESION_LIMPIEZA_LOTE` | 1000 | Filas por lote |
+| `SESION_LIMPIEZA_MAX_LOTES` | 200 | Tope de lotes por ejecución (lo pendiente se borra al día siguiente) |
+
+Pruebas: `npm test` (incluye `tests/sesion-mantenimiento.test.ts` y `tests/cron-bloqueo-marca.test.ts`).

@@ -14,7 +14,30 @@ import { obtenerAmbitosResponsabilidad } from "../services/informeResponsables";
 
 type AuthenticatedRequest = Request & { id?: number };
 
-export const obtenerInformeAutorizado = async (
+/**
+ * Memo por petición. Una misma petición consulta la autorización del mismo informe varias
+ * veces (guard de la ruta, guard de informe cerrado y controlador); se resuelve una sola vez.
+ * Vive lo que vive el objeto `req`, así que nunca se comparte entre peticiones ni usuarios.
+ */
+const memoPorPeticion = new WeakMap<Request, Map<string, Promise<unknown>>>();
+
+const unaVezPorPeticion = <T>(req: Request, clave: string, calcular: () => Promise<T>): Promise<T> => {
+  let memo = memoPorPeticion.get(req);
+  if (!memo) {
+    memo = new Map();
+    memoPorPeticion.set(req, memo);
+  }
+  if (!memo.has(clave)) memo.set(clave, calcular());
+  return memo.get(clave) as Promise<T>;
+};
+
+const permisosDeLaPeticion = (req: Request, usuarioId: number) =>
+  unaVezPorPeticion(req, "permisos", () => obtenerPermisosUsuario(usuarioId));
+
+export const obtenerInformeAutorizado = (req: Request, informeId: string) =>
+  unaVezPorPeticion(req, `autorizado:${informeId}`, () => buscarInformeAutorizado(req, informeId));
+
+const buscarInformeAutorizado = async (
   req: Request,
   informeId: string,
 ) => {
@@ -24,7 +47,7 @@ export const obtenerInformeAutorizado = async (
     return null;
   }
 
-  const permisos = await obtenerPermisosUsuario(usuarioId);
+  const permisos = await permisosDeLaPeticion(req, usuarioId);
   if (permisos.includes(ROLES_ID.ADMINISTRADOR)) {
     return Informe.findOne({ where: { id: informeId } });
   }
@@ -86,7 +109,10 @@ export const obtenerInformeAutorizado = async (
   return null;
 };
 
-export const obtenerInformeEditable = async (
+export const obtenerInformeEditable = (req: Request, informeId: string) =>
+  unaVezPorPeticion(req, `editable:${informeId}`, () => buscarInformeEditable(req, informeId));
+
+const buscarInformeEditable = async (
   req: Request,
   informeId: string,
 ) => {
@@ -98,7 +124,7 @@ export const obtenerInformeEditable = async (
 
   if (Number(informe.getDataValue("usuario_id")) === usuarioId) return informe;
 
-  const permisos = await obtenerPermisosUsuario(usuarioId);
+  const permisos = await permisosDeLaPeticion(req, usuarioId);
   if (permisos.includes(ROLES_ID.ADMINISTRADOR)) return informe;
 
   if (informe.getDataValue("tipo_congregacion") !== "CONGREGACION") {

@@ -8,8 +8,9 @@ const ActividadEconomica = db.define(
       type: DataTypes.DATE,
       allowNull: false,
     },
+    // Importe con centavos (migración 018). DECIMAL sin precisión equivale a DECIMAL(10,0).
     cantidadRecaudada: {
-      type: DataTypes.DECIMAL,
+      type: DataTypes.DECIMAL(14, 2),
     },
     responsable: {
       type: DataTypes.STRING,

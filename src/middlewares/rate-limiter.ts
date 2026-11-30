@@ -89,6 +89,56 @@ export const strictRateLimiter = rateLimiter(
 );
 
 /**
+ * Límite de intentos por CUENTA (campo `login` del cuerpo), independiente de la IP.
+ *
+ * El límite por IP se puede esquivar cambiando de IP; este cuenta los intentos contra una
+ * misma cuenta. La pantalla de acceso hace dos peticiones por intento (comprobar sesiones
+ * y entrar), así que 30 peticiones equivalen a unos 15 intentos cada 15 minutos.
+ * Como el resto de limitadores, vive en memoria de cada proceso.
+ */
+export const crearLimitadorPorCuenta = (
+  maxSolicitudes: number = 30,
+  ventanaMs: number = 15 * 60 * 1000,
+) => {
+  const intentos = new Map<string, { cuenta: number; reinicio: number }>();
+  setInterval(() => {
+    const ahora = Date.now();
+    intentos.forEach((valor, clave) => {
+      if (valor.reinicio < ahora) intentos.delete(clave);
+    });
+  }, 5 * 60 * 1000).unref();
+
+  return (req: Request, res: Response, next: NextFunction) => {
+    const cuenta = String(req.body?.login ?? "").trim().toLowerCase();
+    if (!cuenta) return next();
+
+    const ahora = Date.now();
+    const registro = intentos.get(cuenta);
+    if (!registro || registro.reinicio < ahora) {
+      intentos.set(cuenta, { cuenta: 1, reinicio: ahora + ventanaMs });
+      return next();
+    }
+
+    registro.cuenta++;
+    if (registro.cuenta > maxSolicitudes) {
+      const espera = Math.ceil((registro.reinicio - ahora) / 1000);
+      console.warn(`[RATE_LIMIT] Demasiados intentos sobre una misma cuenta | Path: ${req.path}`);
+      return res.status(429).json({
+        success: false,
+        ok: false,
+        code: "RATE_LIMIT_EXCEEDED",
+        message: "Demasiados intentos con esta cuenta. Por favor espere antes de reintentar",
+        msg: "Demasiados intentos con esta cuenta. Por favor espere antes de reintentar",
+        retryAfter: espera,
+      });
+    }
+    return next();
+  };
+};
+
+export const limitadorPorCuenta = crearLimitadorPorCuenta();
+
+/**
  * Rate Limiter moderado para endpoints generales
  */
 export const moderateRateLimiter = rateLimiter(

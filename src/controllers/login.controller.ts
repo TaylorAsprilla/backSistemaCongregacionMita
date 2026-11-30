@@ -36,6 +36,13 @@ import {
   invalidateSession,
 } from "../helpers/session.service";
 import { v4 as uuidv4 } from "uuid";
+import { ESTADO_USUARIO_ENUM } from "../enum/usuario.enum";
+import {
+  motivoRechazoGestionDeCuenta,
+  obtenerContextoAutorizacion,
+  obtenerIdPermisoAdministrador,
+  obtenerPermisosDeUsuario,
+} from "../services/autorizacion/permisos";
 
 const { verificarLink, jwtSecretReset, imagenEmail, urlCmarLive, ip } =
   config[process.env.NODE_ENV || "development"];
@@ -59,24 +66,13 @@ export const login = async (req: Request, res: Response) => {
       entidadTipo = "congregacion";
     }
 
-    // Si no se encontró ni usuario ni congregación
-    if (!entidad) {
+    // La respuesta es la misma si la cuenta no existe, si la contraseña no coincide o
+    // si el usuario no está activo: así no se revela qué cuentas existen.
+    if (!entidad || !(await credencialesValidas(entidad, entidadTipo, password))) {
       return res.status(404).json({
         ok: false,
-        msg: "Usuario no válido",
-      });
-    }
-
-    // Verificamos la contraseña
-    const isValidPassword = await verificarPassword(
-      password,
-      entidad.getDataValue("password"),
-    );
-
-    if (!isValidPassword) {
-      return res.status(404).json({
-        ok: false,
-        msg: "Contraseña no válida",
+        code: "CREDENCIALES_INVALIDAS",
+        msg: MSG_CREDENCIALES_INVALIDAS,
       });
     }
 
@@ -376,7 +372,7 @@ export const renewToken = async (req: CustomRequest, res: Response) => {
   }
 };
 
-export const crearLogin = async (req: Request, res: Response) => {
+export const crearLogin = async (req: CustomRequest, res: Response) => {
   const { idUsuario, login, password } = req.body;
 
   let actualizacionUsuario = {};
@@ -384,6 +380,15 @@ export const crearLogin = async (req: Request, res: Response) => {
   let nombre: string = "";
 
   try {
+    const usuarioDestinoId = Number(idUsuario);
+    if (!Number.isInteger(usuarioDestinoId) || usuarioDestinoId <= 0) {
+      return res.status(400).json({ ok: false, msg: "El número Mita no es válido." });
+    }
+    const motivo = await motivoRechazoCredenciales(req, usuarioDestinoId);
+    if (motivo) {
+      return res.status(403).json({ ok: false, code: "SIN_PERMISO", msg: motivo });
+    }
+
     const loginExistente = await verificarUsuario(login);
 
     if (loginExistente) {
@@ -413,6 +418,9 @@ export const crearLogin = async (req: Request, res: Response) => {
         msg: `No se encontró un usuario con el número Mita ${idUsuario}`,
       });
     }
+
+    // Las credenciales cambiaron: se cierran las sesiones abiertas de esa cuenta.
+    await cerrarSesionesDeUsuario(usuarioDestinoId, "Cambio de credenciales");
 
     const usuario = await Usuario.findByPk(idUsuario);
     email = usuario?.getDataValue("email");
@@ -783,7 +791,7 @@ export const crearNuevoPassword = async (req: Request, res: Response) => {
   });
 };
 
-export const cambiarPassword = async (req: Request, res: Response) => {
+export const cambiarPassword = async (req: CustomRequest, res: Response) => {
   const { passwordAntiguo, passwordNuevo, login } = req.body;
 
   let entidad;
@@ -820,10 +828,19 @@ export const cambiarPassword = async (req: Request, res: Response) => {
     });
   }
 
+  // Cada quien cambia solo su propia contraseña: la cuenta debe ser la de la sesión.
+  if (Number(entidad.getDataValue("id")) !== Number(req.id)) {
+    return res.status(403).json({
+      ok: false,
+      code: "SIN_PERMISO",
+      msg: "Solo puede cambiar su propia contraseña.",
+    });
+  }
+
   try {
-    const validarPassword = bcrypt.compareSync(
-      passwordAntiguo,
-      entidad.getDataValue("password"),
+    const validarPassword = await bcrypt.compare(
+      String(passwordAntiguo),
+      entidad.getDataValue("password") || HASH_SIN_CUENTA,
     );
 
     if (!validarPassword) {
@@ -833,16 +850,14 @@ export const cambiarPassword = async (req: Request, res: Response) => {
       });
     }
 
-    const salt = bcrypt.genSaltSync();
-    const passwordHashed = bcrypt.hashSync(passwordNuevo, salt);
+    const passwordHashed = await bcrypt.hash(String(passwordNuevo), 10);
 
     // Actualizar la contraseña en la base de datos
-    entidadActualizada = await entidad.update({ password: passwordHashed });
+    await entidad.update({ password: passwordHashed });
 
     res.json({
       ok: true,
       msg: "La contraseña se cambió satisfactoriamente",
-      entidadActualizada,
     });
   } catch (error) {
     return res.status(500).json({
@@ -853,12 +868,13 @@ export const cambiarPassword = async (req: Request, res: Response) => {
   }
 };
 
-export const resetPassword = async (req: Request, res: Response) => {
+export const resetPassword = async (req: CustomRequest, res: Response) => {
   const { body } = req;
   const { passwordNuevo, login } = body;
 
   try {
-    let usuario = await Usuario.findOne({
+    const usuario = await Usuario.findOne({
+      attributes: ["id", "login"],
       where: {
         login: login,
       },
@@ -870,24 +886,28 @@ export const resetPassword = async (req: Request, res: Response) => {
       });
     }
 
-    const salt = bcrypt.genSaltSync();
-    const passwordHash = bcrypt.hashSync(passwordNuevo, salt);
+    const usuarioId = Number(usuario.getDataValue("id"));
+    const motivo = await motivoRechazoCredenciales(req, usuarioId);
+    if (motivo) {
+      return res.status(403).json({ ok: false, code: "SIN_PERMISO", msg: motivo });
+    }
 
-    const usuarioActualizado = await usuario.update({
-      password: passwordHash,
-    });
+    const passwordHash = await bcrypt.hash(String(passwordNuevo), 10);
+    await usuario.update({ password: passwordHash, resetToken: null });
+
+    // La contraseña anterior deja de servir: se cierran las sesiones abiertas.
+    await cerrarSesionesDeUsuario(usuarioId, "Restablecimiento de contraseña");
 
     res.json({
       ok: true,
       msg: "La contraseña se cambió satisfactoriamente",
-      usuario: usuarioActualizado,
+      usuario: { id: usuarioId, login: usuario.getDataValue("login") },
     });
   } catch (error) {
-    console.error("Error al cambiar la contraseña:", error);
+    console.error("Error al cambiar la contraseña:", (error as Error)?.message);
     return res.status(500).json({
       ok: false,
       msg: "Hubo un problema al cambiar la contraseña",
-      error,
     });
   }
 };
@@ -1331,24 +1351,11 @@ export const checkSessionsBeforeLogin = async (req: Request, res: Response) => {
       entidadTipo = "congregacion";
     }
 
-    // Si no se encontró ni usuario ni congregación
-    if (!entidad) {
+    if (!entidad || !(await credencialesValidas(entidad, entidadTipo, password))) {
       return res.status(404).json({
         ok: false,
-        msg: "Usuario no válido",
-      });
-    }
-
-    // Verificar la contraseña
-    const isValidPassword = await verificarPassword(
-      password,
-      entidad.getDataValue("password"),
-    );
-
-    if (!isValidPassword) {
-      return res.status(404).json({
-        ok: false,
-        msg: "Contraseña no válida",
+        code: "CREDENCIALES_INVALIDAS",
+        msg: MSG_CREDENCIALES_INVALIDAS,
       });
     }
 
@@ -1607,7 +1614,58 @@ async function verificarCongregacion(email: string) {
 }
 
 async function verificarPassword(password: string, hashedPassword: string) {
-  return bcrypt.compareSync(password, hashedPassword);
+  return bcrypt.compare(String(password ?? ""), hashedPassword);
+}
+
+const MSG_CREDENCIALES_INVALIDAS = "Usuario o contraseña no válidos";
+
+/** Hash de relleno: se compara contra él cuando la cuenta no existe o no tiene contraseña. */
+const HASH_SIN_CUENTA = bcrypt.hashSync(uuidv4(), 10);
+
+const ESTADOS_SIN_ACCESO: string[] = [
+  ESTADO_USUARIO_ENUM.ELIMINADO,
+  ESTADO_USUARIO_ENUM.TRANSCENDIO,
+  ESTADO_USUARIO_ENUM.DUPLICADO,
+];
+
+/**
+ * Valida la contraseña y que la cuenta pueda iniciar sesión. Un usuario eliminado,
+ * transcendido o duplicado no entra aunque su contraseña sea correcta.
+ */
+async function credencialesValidas(entidad: any, entidadTipo: string, password: string) {
+  const hash = entidad?.getDataValue("password") || HASH_SIN_CUENTA;
+  const coincide = await verificarPassword(password, hash);
+  if (!entidad || !entidad.getDataValue("password") || !coincide) return false;
+  if (entidadTipo === "usuario" && ESTADOS_SIN_ACCESO.includes(entidad.getDataValue("estado"))) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Comprueba que quien hace la petición puede cambiar las credenciales de otra persona.
+ * La ruta ya exige un permiso de gestión; aquí se protege a las cuentas ADMINISTRADOR.
+ * Devuelve el motivo del rechazo, o null si puede.
+ */
+async function motivoRechazoCredenciales(req: CustomRequest, usuarioDestinoId: number) {
+  const [actor, permisosActualesDestino, idPermisoAdministrador] = await Promise.all([
+    obtenerContextoAutorizacion(req),
+    obtenerPermisosDeUsuario(usuarioDestinoId),
+    obtenerIdPermisoAdministrador(),
+  ]);
+  return motivoRechazoGestionDeCuenta({ actor, permisosActualesDestino, idPermisoAdministrador });
+}
+
+/** Cierra las sesiones abiertas de un usuario. Un fallo aquí no revierte la operación. */
+async function cerrarSesionesDeUsuario(usuarioId: number, motivo: string) {
+  try {
+    await invalidateAllUserSessions(usuarioId, undefined, motivo);
+  } catch (error) {
+    console.error(
+      `No se pudieron cerrar las sesiones del usuario ${usuarioId}:`,
+      (error as Error)?.message,
+    );
+  }
 }
 
 // ============================================================

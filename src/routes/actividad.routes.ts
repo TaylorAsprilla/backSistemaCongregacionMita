@@ -22,6 +22,11 @@ import {
   bloquearInformeCerradoEnEdicion,
 } from "../middlewares/bloquear-informe-cerrado";
 
+import {
+  autorizarEscrituraDeRegistro,
+  autorizarEscrituraEnInforme,
+} from "../middlewares/autorizar-seccion-informe";
+
 const router = Router();
 
 router.get(
@@ -48,19 +53,20 @@ router.post(
     validarCampos,
     validarJWT,
   ],
+  autorizarEscrituraEnInforme(),
   bloquearInformeCerradoEnCreacion(),
   crearActividad,
 );
 router.put(
   "/:id",
   validarJWT,
-  bloquearInformeCerradoEnEdicion(Actividad),
+  autorizarEscrituraDeRegistro(Actividad), bloquearInformeCerradoEnEdicion(Actividad),
   actualizarActividad,
 );
 router.delete(
   "/:id",
   validarJWT,
-  bloquearInformeCerradoEnEdicion(Actividad),
+  autorizarEscrituraDeRegistro(Actividad), bloquearInformeCerradoEnEdicion(Actividad),
   eliminarActividad,
 );
 

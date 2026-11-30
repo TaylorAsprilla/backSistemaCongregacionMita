@@ -26,6 +26,9 @@ function cargar(entorno = "development") {
     horarios: [],
     falloConsulta: false,
     falloCorreo: false,
+    marcas: new Set(),
+    bloqueos: [],
+    bloqueoDisponible: true,
   };
   const modelos = {};
   for (const [nombre, clave] of [
@@ -60,6 +63,25 @@ function cargar(entorno = "development") {
         return estado.pendientes;
       },
     },
+    "./bloqueo": {
+      conBloqueo: async (nombre, fn) => {
+        estado.bloqueos.push(nombre);
+        if (!estado.bloqueoDisponible) return { adquirido: false };
+        return { adquirido: true, resultado: await fn() };
+      },
+    },
+    "./marcaEnvio": {
+      semanaIso: () => "2026-W49",
+      reservarEnvio: async (...clave) => {
+        const marca = clave.join("|");
+        if (estado.marcas.has(marca)) return false;
+        estado.marcas.add(marca);
+        return true;
+      },
+      liberarEnvio: async (...clave) => {
+        estado.marcas.delete(clave.join("|"));
+      },
+    },
     "../helpers/email": async (...args) => {
       estado.envios.push(args);
       if (estado.falloCorreo && estado.envios.length === 1) {
@@ -88,7 +110,12 @@ function cargar(entorno = "development") {
       throw new Error(`Dependencia no simulada: ${nombre}`);
     },
   }, { filename: archivo });
-  return { estado, registro, ejecutar: modulo.exports.notificarAprobadoresMultimedia };
+  return {
+    estado,
+    registro,
+    ejecutar: modulo.exports.notificarAprobadoresMultimedia,
+    ejecutarConBloqueo: modulo.exports.ejecutarNotificacionSemanal,
+  };
 }
 
 test("notifica por responsabilidad aunque el aprobador no tenga ubicacion personal", async () => {
@@ -161,7 +188,43 @@ test("el cron se programa solo en produccion y registra errores de ejecucion", a
   assert.equal(cargar().estado.horarios.length, 0);
   const { estado } = cargar("production");
   assert.equal(estado.horarios[0][0], "0 9 * * 1");
+  assert.equal(estado.horarios[0][2].timezone, "UTC");
   estado.falloCorreo = true;
   await estado.horarios[0][1]();
   assert.equal(estado.errores.length, 2);
+  assert.deepEqual(estado.bloqueos, ["cron-notify-pending-requests-cmar-live"]);
+});
+
+test("no repite el resumen de la misma semana a un aprobador ya notificado", async () => {
+  const { estado, registro, ejecutar } = cargar();
+  await ejecutar();
+  assert.equal(estado.envios.length, 1);
+  assert.deepEqual([...estado.marcas], ["solicitudes-pendientes-semanal|aprobador:7|2026-W49"]);
+
+  // Segunda ejecución (reinicio u otra instancia): el aprobador 7 ya tiene marca; el 8 no.
+  estado.aprobadores.push(registro({ id: 8, email: "segundo@example.invalid" }));
+  await ejecutar();
+  assert.equal(estado.envios.length, 2);
+  assert.equal(estado.envios[1][0], "segundo@example.invalid");
+  assert.ok(estado.logs.some((log) => log.includes("ya enviado")));
+});
+
+test("si el correo falla se retira la marca para poder reintentar", async () => {
+  const { estado, ejecutar } = cargar();
+  estado.falloCorreo = true;
+  await assert.rejects(ejecutar, /Falló la notificación de 1/);
+  assert.equal(estado.marcas.size, 0);
+
+  await ejecutar();
+  assert.equal(estado.envios.length, 2);
+  assert.equal(estado.marcas.size, 1);
+});
+
+test("con el bloqueo tomado por otra instancia no consulta ni envía", async () => {
+  const { estado, ejecutarConBloqueo } = cargar();
+  estado.bloqueoDisponible = false;
+  const resultado = await ejecutarConBloqueo();
+  assert.equal(resultado.adquirido, false);
+  assert.equal(estado.consultas.length, 0);
+  assert.equal(estado.envios.length, 0);
 });

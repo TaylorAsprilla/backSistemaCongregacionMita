@@ -27,10 +27,16 @@ import {
   bloquearInformeCerradoEnEdicion,
 } from "../middlewares/bloquear-informe-cerrado";
 
+import {
+  autorizarEscrituraDeRegistro,
+  autorizarEscrituraEnInforme,
+  autorizarLecturaDeRegistro,
+} from "../middlewares/autorizar-seccion-informe";
+
 const router = Router();
 
 router.get("/", validarJWT, bloquearLecturaGlobalInforme, getMetas);
-router.get("/:id", validarJWT, bloquearLecturaGlobalInforme, getMeta);
+router.get("/:id", validarJWT, autorizarLecturaDeRegistro(Meta), getMeta);
 
 // Nuevas rutas para seguimiento de metas
 router.get(
@@ -64,6 +70,7 @@ router.post(
     validarCampos,
     validarJWT,
   ],
+  autorizarEscrituraEnInforme(),
   bloquearInformeCerradoEnCreacion(),
   crearMeta,
 );
@@ -82,19 +89,20 @@ router.post(
     validarCampos,
     validarJWT,
   ],
+  autorizarEscrituraEnInforme("nuevo_informe_id"),
   bloquearInformeCerradoEnCreacion("nuevo_informe_id"),
   copiarMetaANuevoInforme,
 );
 
-router.put("/:id", validarJWT, bloquearInformeCerradoEnEdicion(Meta), actualizarMeta);
+router.put("/:id", validarJWT, autorizarEscrituraDeRegistro(Meta), bloquearInformeCerradoEnEdicion(Meta), actualizarMeta);
 
 router.put(
   "/:id/cumplir",
   validarJWT,
-  bloquearInformeCerradoEnEdicion(Meta),
+  autorizarEscrituraDeRegistro(Meta), bloquearInformeCerradoEnEdicion(Meta),
   marcarMetaComoCumplida,
 );
 
-router.delete("/:id", validarJWT, bloquearInformeCerradoEnEdicion(Meta), eliminarMeta);
+router.delete("/:id", validarJWT, autorizarEscrituraDeRegistro(Meta), bloquearInformeCerradoEnEdicion(Meta), eliminarMeta);
 
 export default router;

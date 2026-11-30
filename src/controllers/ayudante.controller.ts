@@ -3,15 +3,23 @@ import Usuario from "../models/usuario.model";
 import Pais from "../models/pais.model";
 import Congregacion from "../models/congregacion.model";
 import Campo from "../models/campo.model";
+import { CustomRequest } from "../middlewares/validar-jwt";
+import { obtenerAmbitoCenso } from "../services/autorizacion/ambito";
 
 // Path /ayudante?idUsuario
 
 export const getUsuariosRegistradosPorElUsuario = async (
-  req: Request,
+  req: CustomRequest,
   res: Response
 ) => {
   try {
-    const idUsuario = Number(req.query.idUsuario);
+    // Cada ayudante ve lo que él registró. Solo el ámbito global puede consultar a otro.
+    const ambito = await obtenerAmbitoCenso(req);
+    const solicitado = Number(req.query.idUsuario);
+    const idUsuario =
+      ambito.global && Number.isInteger(solicitado) && solicitado > 0
+        ? solicitado
+        : ambito.usuarioId;
 
     // Validar si idusuario es un número válido
     if (!idUsuario || isNaN(idUsuario)) {

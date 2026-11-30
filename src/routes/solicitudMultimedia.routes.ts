@@ -22,17 +22,26 @@ import {
   eliminarSolicitudMultimedia,
 } from "../controllers/accesoMultimedia.controller";
 
+import { exigirPermisos, GRUPO } from "../services/autorizacion/permisos";
+import { exigirAmbitoSobreSolicitud } from "../services/autorizacion/multimedia";
+
 const router = Router();
+
+// Quienes aprueban, rechazan o registran solicitudes. El ámbito se comprueba por solicitud.
+const gestionDeSolicitudes = exigirPermisos(GRUPO.APROBACION_MULTIMEDIA);
+const consultaDeSolicitudes = exigirPermisos(GRUPO.APROBACION_MULTIMEDIA, GRUPO.REGISTRO_SOLICITUD);
+const ambitoPorId = exigirAmbitoSobreSolicitud((req) => req.params.id);
 
 // Rutas específicas
 router.get(
   "/pendientes",
   validarJWT,
+  gestionDeSolicitudes,
   obtenerUsuariosConSolicitudesPorCongregacion
 );
 router.get("/buscarcorreo/:email", buscarCorreoElectronico);
 router.put("/validaremail/:id", validarEmail);
-router.put("/activar/:id", validarJWT, activarSolicitudMultimedia);
+router.put("/activar/:id", validarJWT, gestionDeSolicitudes, ambitoPorId, activarSolicitudMultimedia);
 router.post(
   "/denegarSolicitud",
   [
@@ -46,13 +55,17 @@ router.post(
       .not()
       .isEmpty(),
     validarCampos,
+    validarJWT,
+    gestionDeSolicitudes,
+    exigirAmbitoSobreSolicitud((req) => req.body?.solicitud_id),
   ],
   denegarSolicitudMultimedia
 );
 
 // Rutas principales
-router.get("/", validarJWT, getSolicitudesMultimedia);
-router.get("/:id", validarJWT, getUnaSolicitudMultimedia);
+// Listado global: solo la administración de multimedia.
+router.get("/", validarJWT, exigirPermisos(GRUPO.ADMIN_MULTIMEDIA), getSolicitudesMultimedia);
+router.get("/:id", validarJWT, consultaDeSolicitudes, ambitoPorId, getUnaSolicitudMultimedia);
 router.post(
   "/",
   [
@@ -63,7 +76,7 @@ router.post(
   ],
   crearSolicitudMultimedia // Crear una nueva solicitud
 );
-router.put("/:id", validarJWT, actualizarSolicitudMultimedia); // Actualizar una solicitud específica
-router.delete("/:id", validarJWT, eliminarSolicitudMultimedia); // Eliminar una solicitud específica
+router.put("/:id", validarJWT, gestionDeSolicitudes, ambitoPorId, actualizarSolicitudMultimedia); // Actualizar una solicitud específica
+router.delete("/:id", validarJWT, gestionDeSolicitudes, ambitoPorId, eliminarSolicitudMultimedia); // Eliminar una solicitud específica
 
 export default router;

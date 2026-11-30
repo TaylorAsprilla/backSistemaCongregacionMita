@@ -28,9 +28,20 @@ import validarJWT from "../middlewares/validar-jwt";
 import {
   strictRateLimiter,
   permissiveRateLimiter,
+  limitadorPorCuenta,
+  rateLimiter,
 } from "../middlewares/rate-limiter";
+import { exigirPermisos, GRUPO } from "../services/autorizacion/permisos";
 
 const router = Router();
+
+// La pantalla de acceso llama a este endpoint justo antes del login. Lleva su propio
+// contador para no consumir el cupo del login.
+const limitadorVerificacionDeSesiones = rateLimiter(
+  20,
+  60 * 1000,
+  "Demasiados intentos. Por favor espere antes de reintentar",
+);
 
 // Renew Token
 router.get("/renew", validarJWT, renewToken);
@@ -51,6 +62,8 @@ router.get("/active-sessions/qr", getActiveQrSessions);
 router.post(
   "/check-sessions-before-login",
   [
+    limitadorVerificacionDeSesiones, // Valida usuario y contraseña: también se limita
+    limitadorPorCuenta,
     check("login", "El nombre de usuario es obligatorio").not().isEmpty(),
     check("password", "El password es obligatorio").not().isEmpty(),
     validarCampos,
@@ -62,7 +75,7 @@ router.post(
 router.post("/close-other-sessions", validarJWT, closeOtherSessions);
 
 // Logout QR - Cerrar una sesión QR específica por sessionId
-router.post("/logout-qr", validarJWT, logoutQrSession);
+router.post("/logout-qr", validarJWT, exigirPermisos(GRUPO.ADMIN_MULTIMEDIA), logoutQrSession);
 
 // Logout - Cerrar sesión
 router.post("/logout", validarJWT, logout);
@@ -72,6 +85,7 @@ router.post(
   "/",
   [
     strictRateLimiter, // Rate limiting estricto
+    limitadorPorCuenta, // Límite por cuenta, aunque cambie la IP
     check("login", "El nombre de usuario es obligatorio").not().isEmpty(),
     check("password", "El password es obligatorio").not().isEmpty(),
     validarCampos,
@@ -123,6 +137,7 @@ router.put(
     check("passwordNuevo", "Se requiere la nueva contraseña").not().isEmpty(),
     validarCampos,
     validarJWT,
+    exigirPermisos(GRUPO.GESTION_PERMISOS),
   ],
   resetPassword,
 );
@@ -137,6 +152,7 @@ router.put(
     check("password", "La contraseña es obligatoria").not().isEmpty(),
     validarCampos,
     validarJWT,
+    exigirPermisos(GRUPO.GESTION_PERMISOS),
   ],
   crearLogin,
 );

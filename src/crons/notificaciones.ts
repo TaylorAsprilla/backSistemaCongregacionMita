@@ -47,7 +47,7 @@ export const notificarSolicitudesPendientes = seguro("solicitudes pendientes", a
           ? "Tiene 1 solicitud multimedia pendiente de revisión."
           : `Tiene ${pendientes} solicitudes multimedia pendientes de revisión.`,
       entidadTipo: "SOLICITUD_MULTIMEDIA",
-      urlDestino: "/sistema/solicitudes-multimedia",
+      urlDestino: "/sistema/solicitudes-multimedia-pendientes",
       claveEvento: `SOLICITUD_PENDIENTE:${aprobadorId}:${semana}`,
     });
   }

@@ -23,14 +23,10 @@ const environment = config[process.env.NODE_ENV || "development"];
 const imagenEmail = environment.imagenEmail;
 const urlCmarLive = environment.urlCmarLive;
 
-export const crearAccesoMultimedia = async (req: Request, res: Response) => {
-  const {
-    solicitud_id,
-    tiempoAprobacion,
-    usuarioQueAprobo_id,
-    login,
-    password,
-  } = req.body;
+export const crearAccesoMultimedia = async (req: CustomRequest, res: Response) => {
+  const { solicitud_id, tiempoAprobacion, login, password } = req.body;
+  // Quien aprueba es quien tiene la sesión, no un id enviado por el cliente.
+  const usuarioQueAprobo_id = req.id;
 
   let nombre = "";
   let email = "";
@@ -151,7 +147,8 @@ export const crearAccesoMultimedia = async (req: Request, res: Response) => {
       }
     }
 
-    await eliminarRolesUsuario(usuario_id, transaction);
+    // Al aprobar o renovar se reasigna el permiso; las credenciales no se tocan aquí.
+    await eliminarRolesUsuario(usuario_id, transaction, { retirarCredenciales: false });
 
     // =======================================================================
     //             Crear o Actualizar Credenciales del Usuario
@@ -245,7 +242,6 @@ export const crearAccesoMultimedia = async (req: Request, res: Response) => {
       mensajeCorreo,
     });
 
-    console.log("Email del hermanito", email);
     // Enviar email principal SIEMPRE antes de los correos a obreros
     await enviarEmail(email, "Bienvenido(a) a CMAR LIVE", personalizarEmail);
 
@@ -330,6 +326,7 @@ export const crearAccesoCongregacionMultimedia = async (
       });
 
       if (existeLogin) {
+        await transaction.rollback();
         return res.status(400).json({
           ok: false,
           msg: `Ya existe la cuenta de usuario ${email}`,
@@ -342,6 +339,7 @@ export const crearAccesoCongregacionMultimedia = async (
     });
 
     if (!congregacion) {
+      await transaction.rollback();
       return res.status(400).json({
         ok: false,
         msg: `No se encuentra la congregación ${idCongregacion}`,
@@ -519,7 +517,8 @@ export const denegarSolicitudMultimedia = async (
       });
     }
 
-    await eliminarRolesUsuario(usuarioId, transaction);
+    // Al denegar se retiran las credenciales solo a quien no tiene ningún otro permiso.
+    await eliminarRolesUsuario(usuarioId, transaction, { retirarCredenciales: true });
 
     const email = usuario.getDataValue("email");
     if (!email) {
@@ -635,7 +634,18 @@ export const eliminarSolicitudMultimedia = async (
   }
 };
 
-const eliminarRolesUsuario = async (usuarioId: number, transaction?: any) => {
+/**
+ * Retira el permiso MULTIMEDIA del usuario.
+ *
+ * Con `retirarCredenciales`, además borra login y contraseña cuando MULTIMEDIA era su
+ * ÚNICO permiso. Un obrero o administrador que también tenga MULTIMEDIA conserva siempre
+ * sus credenciales (antes las perdía por una condición invertida).
+ */
+const eliminarRolesUsuario = async (
+  usuarioId: number,
+  transaction?: any,
+  opciones: { retirarCredenciales: boolean } = { retirarCredenciales: false },
+) => {
   // Verificar permisos del usuario
   const permisos = await UsuarioPermiso.findAll({
     where: { usuario_id: usuarioId },
@@ -652,8 +662,8 @@ const eliminarRolesUsuario = async (usuarioId: number, transaction?: any) => {
   );
 
   if (permisoIds.includes(Number(ROLES_ID.MULTIMEDIA))) {
-    if (permisoIds.length > 1) {
-      // Eliminar solo el permiso 6 (MULTIMEDIA)
+    if (permisoIds.length === 1 && opciones.retirarCredenciales) {
+      // MULTIMEDIA era su único permiso: se retira el permiso y el acceso
       await UsuarioPermiso.destroy({
         where: {
           usuario_id: usuarioId,
@@ -670,7 +680,7 @@ const eliminarRolesUsuario = async (usuarioId: number, transaction?: any) => {
       );
       return { ok: true, msg: "Permiso MULTIMEDIA y credenciales eliminados." };
     } else {
-      // Tiene MULTIMEDIA y otros: eliminar solo MULTIMEDIA
+      // Tiene otros permisos, o se está renovando: eliminar solo MULTIMEDIA
       await UsuarioPermiso.destroy({
         where: {
           usuario_id: usuarioId,

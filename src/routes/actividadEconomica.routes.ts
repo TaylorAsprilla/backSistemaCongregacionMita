@@ -23,6 +23,12 @@ import {
   bloquearInformeCerradoEnEdicion,
 } from "../middlewares/bloquear-informe-cerrado";
 
+import {
+  autorizarEscrituraDeRegistro,
+  autorizarEscrituraEnInforme,
+  autorizarLecturaDeRegistro,
+} from "../middlewares/autorizar-seccion-informe";
+
 const router = Router();
 
 router.get(
@@ -34,7 +40,7 @@ router.get(
 router.get("/informe/:informeId", validarJWT, getActividadEconomicaPorInforme);
 router.get("/", validarJWT, bloquearLecturaGlobalInforme, getActividadEconomica);
 
-router.get("/:id", validarJWT, bloquearLecturaGlobalInforme, getUnaActividadEconomica);
+router.get("/:id", validarJWT, autorizarLecturaDeRegistro(ActividadEconomica), getUnaActividadEconomica);
 
 router.post(
   "/",
@@ -60,6 +66,7 @@ router.post(
     validarCampos,
     validarJWT,
   ],
+  autorizarEscrituraEnInforme(),
   bloquearInformeCerradoEnCreacion(),
   crearActividadEconomica,
 );
@@ -67,14 +74,14 @@ router.post(
 router.put(
   "/:id",
   validarJWT,
-  bloquearInformeCerradoEnEdicion(ActividadEconomica),
+  autorizarEscrituraDeRegistro(ActividadEconomica), bloquearInformeCerradoEnEdicion(ActividadEconomica),
   actualizarActividadEconomica,
 );
 
 router.delete(
   "/:id",
   validarJWT,
-  bloquearInformeCerradoEnEdicion(ActividadEconomica),
+  autorizarEscrituraDeRegistro(ActividadEconomica), bloquearInformeCerradoEnEdicion(ActividadEconomica),
   eliminarActividadEconomica,
 );
 

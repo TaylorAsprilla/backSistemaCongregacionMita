@@ -24,6 +24,18 @@ function cargarControlador(estado, vencimiento) {
     "../helpers/generarPassword": () => "no-utilizada",
     "../helpers/aprobacionMultimedia": { datosAprobacionMultimedia },
     "../helpers/solicitudEnfermedad": { errorSolicitudEnfermedad },
+    "../services/notificaciones/eventos": {
+      notificarSolicitudNueva: async () => {},
+      notificarSolicitudResuelta: async () => {},
+    },
+    "../services/autorizacion/ambito": {
+      consultarUnidadesACargo: async () => ({ paises: [], congregaciones: [], campos: [] }),
+      obtenerAmbitoCenso: async () => ({ usuarioId: 99, global: true, paises: [], congregaciones: [], campos: [] }),
+    },
+    "../services/autorizacion/multimedia": {
+      esAdministracionMultimedia: async () => true,
+      puedeVerDatosDeAuditoriaMultimedia: async () => true,
+    },
     "../database/connection": { transaction: async () => transaction },
     "../database/usuario.associations": { auditoriaUsuario: async () => {} },
     "../enum/solicitudMultimendia.enum": {

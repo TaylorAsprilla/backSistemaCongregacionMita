@@ -41,6 +41,12 @@ const validarJWT = async (
   res: Response,
   next: NextFunction,
 ) => {
+  // Si un middleware anterior de esta misma petición ya validó el token y la sesión, no se
+  // repite la consulta (ocurre cuando el router exige permisos antes que la ruta).
+  if (req.sessionId && req.id) {
+    return next();
+  }
+
   const token = req.header("x-token");
 
   // Validación 1: Verificar que existe el token

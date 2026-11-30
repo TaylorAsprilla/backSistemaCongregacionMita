@@ -14,7 +14,12 @@ import {
 import validarCampos from "../middlewares/validar-campos";
 import validarJWT from "../middlewares/validar-jwt";
 
+import { exigirPermisosParaEscritura, GRUPO } from "../services/autorizacion/permisos";
+
 const router = Router();
+
+// Lectura para cualquier sesión válida; crear, editar o eliminar exige permiso.
+router.use(exigirPermisosParaEscritura(GRUPO.CATALOGOS_INFORME));
 
 router.get("/", validarJWT, getTipoActividad);
 router.post(

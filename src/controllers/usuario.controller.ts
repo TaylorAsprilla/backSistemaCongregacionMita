@@ -37,9 +37,105 @@ import Ministerio from "../models/ministerio.model";
 import Permiso from "../models/permiso.model";
 import Voluntariado from "../models/voluntariado.model";
 import GrupoGemelos from "../models/grupoGemelos.model";
+import { invalidateAllUserSessions } from "../helpers/session.service";
+import {
+  ambitoSinUnidades,
+  consultarUnidadesACargo,
+  obtenerAmbitoCenso,
+  unidadEnAmbito,
+  usuarioEnAmbito,
+} from "../services/autorizacion/ambito";
+import {
+  GRUPO,
+  motivoRechazoGestionDeCuenta,
+  obtenerContextoAutorizacion,
+  tieneAlgunPermiso,
+  obtenerIdPermisoAdministrador,
+  obtenerPermisosDeUsuario,
+} from "../services/autorizacion/permisos";
 
 const environment = config[process.env.NODE_ENV || "development"];
 const imagenEmail = environment.imagenEmail;
+
+/** Tope de registros por página en `/usuarios/completo` (cada fila trae 18 relaciones). */
+const LIMITE_MAXIMO_USUARIOS_COMPLETO = 500;
+
+/** Datos del feligrés que se devuelven tras una operación. Nunca incluye credenciales. */
+const ATRIBUTOS_USUARIO_RESPUESTA = [
+  "id",
+  "primerNombre",
+  "segundoNombre",
+  "primerApellido",
+  "segundoApellido",
+  "email",
+  "estado",
+];
+
+/**
+ * Campos que no se cambian desde el formulario de registro o de perfil: las credenciales
+ * se gestionan en `/api/login` (con permiso), la foto en `/api/foto-perfil` y la autoría
+ * del registro la fija el servidor.
+ */
+const CAMPOS_NO_EDITABLES_DE_USUARIO = [
+  "id",
+  "login",
+  "password",
+  "resetToken",
+  "foto",
+  "fotoTourVisto",
+  "idUsuarioQueRegistra",
+  "direcciones",
+  "permisos",
+  "createdAt",
+  "updatedAt",
+];
+
+/**
+ * Comprueba que quien hace la petición puede actuar sobre el feligrés indicado: tiene
+ * ámbito global, el feligrés pertenece a una unidad a su cargo, lo registró él mismo o
+ * (si se permite) es él mismo. Responde 403 y devuelve false cuando no puede.
+ */
+const autorizarSobreUsuario = async (
+  req: CustomRequest,
+  res: Response,
+  usuarioDestinoId: number,
+  opciones: { permiteASiMismo?: boolean } = {},
+): Promise<boolean> => {
+  const { permiteASiMismo = true } = opciones;
+
+  if (!Number.isInteger(usuarioDestinoId) || usuarioDestinoId <= 0) {
+    res.status(400).json({ ok: false, msg: "El id del usuario no es válido." });
+    return false;
+  }
+
+  const ambito = await obtenerAmbitoCenso(req);
+  const esElMismo = ambito.usuarioId === usuarioDestinoId;
+  const autorizado =
+    ambito.usuarioId > 0 &&
+    (esElMismo ? permiteASiMismo || ambito.global : await usuarioEnAmbito(ambito, usuarioDestinoId));
+
+  if (!autorizado) {
+    res.status(403).json({
+      ok: false,
+      code: "FUERA_DE_AMBITO",
+      msg: "No tiene permisos sobre este feligrés.",
+    });
+    return false;
+  }
+  return true;
+};
+
+/** Cierra las sesiones abiertas de un usuario. Un fallo aquí no revierte la operación. */
+const cerrarSesionesDeUsuario = async (usuarioId: number, motivo: string) => {
+  try {
+    await invalidateAllUserSessions(usuarioId, undefined, motivo);
+  } catch (error) {
+    console.error(
+      `No se pudieron cerrar las sesiones del usuario ${usuarioId}:`,
+      (error as Error)?.message,
+    );
+  }
+};
 
 const getAuditoriaAccionPorEstado = (
   estadoAnterior?: ESTADO_USUARIO_ENUM,
@@ -63,10 +159,29 @@ const getAuditoriaAccionPorEstado = (
   }
 };
 
+/**
+ * Paginación opcional de servidor: `limit` (máx. 500) con `page` o `desde`.
+ * Sin `limit` se devuelve la lista completa, como hasta ahora, para no romper las
+ * pantallas que todavía paginan en el navegador.
+ */
+const leerPaginacion = (query: Request["query"]) => {
+  const limitSolicitado = parseInt(query.limit as string);
+  if (!Number.isInteger(limitSolicitado) || limitSolicitado <= 0) return {};
+  const limit = Math.min(limitSolicitado, LIMITE_MAXIMO_USUARIOS_COMPLETO);
+  const desde = parseInt(query.desde as string);
+  const page = Math.max(1, parseInt(query.page as string) || 1);
+  const offset = Number.isInteger(desde) && desde >= 0 ? desde : (page - 1) * limit;
+  return { limit, offset };
+};
+
 export const getUsuarios = async (req: Request, res: Response) => {
   try {
     // Obtener todos los usuarios asociados a esta congregación
     const { count, rows } = await Usuario.findAndCountAll({
+      distinct: true,
+      col: "id",
+      order: [["id", "ASC"]],
+      ...leerPaginacion(req.query),
       attributes: [
         "id",
         "primerNombre",
@@ -142,27 +257,35 @@ export const getUsuarios = async (req: Request, res: Response) => {
   }
 };
 
+/**
+ * GET /api/usuarios/todos (solo ADMINISTRADOR).
+ * Antes devolvía el censo entero con todas las asociaciones y las credenciales. Ahora
+ * devuelve los datos básicos, paginados, y nunca la contraseña ni el token de restablecimiento.
+ */
 export const getTodosLosUsuarios = async (req: Request, res: Response) => {
-  const [usuarios, totalUsuarios] = await Promise.all([
-    Usuario.findAll({
-      include: [
-        {
-          all: true,
-        },
-      ],
-      where: {
-        estado: ESTADO_USUARIO_ENUM.ACTIVO,
-      },
-    }),
-    Usuario.count(),
-  ]);
+  try {
+    const { limit = LIMITE_MAXIMO_USUARIOS_COMPLETO, offset = 0 } = leerPaginacion(req.query);
+    const { count, rows } = await Usuario.findAndCountAll({
+      attributes: { exclude: ["password", "resetToken"] },
+      where: { estado: ESTADO_USUARIO_ENUM.ACTIVO },
+      order: [["id", "ASC"]],
+      limit,
+      offset,
+    });
 
-  res.json({
-    ok: true,
-    usuarios,
-    totalUsuarios,
-    msg: "Todos los usuarios Registrados",
-  });
+    return res.json({
+      ok: true,
+      usuarios: rows,
+      totalUsuarios: count,
+      msg: "Todos los usuarios Registrados",
+    });
+  } catch (error) {
+    console.error("Error al obtener todos los usuarios:", (error as Error)?.message);
+    return res.status(500).json({
+      ok: false,
+      msg: "Error al obtener usuarios, por favor contacta al administrador",
+    });
+  }
 };
 
 /**
@@ -176,59 +299,36 @@ export const getTodosLosUsuarios = async (req: Request, res: Response) => {
  * - limit: registros por página (si no se envía, retorna todos los registros sin límite)
  * - idUsuario: filtra por países (idObreroEncargado o idAdministrador), congregaciones y campos del usuario
  */
-export const getUsuariosCompleto = async (req: Request, res: Response) => {
+export const getUsuariosCompleto = async (req: CustomRequest, res: Response) => {
   try {
-    // Parámetros de paginación opcionales
-    const page = req.query.page ? parseInt(req.query.page as string) : 1;
-    const limit = req.query.limit ? parseInt(req.query.limit as string) : null;
+    // Paginación: sin `limit` se aplica un tope para no devolver el censo entero de una vez.
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limitSolicitado = parseInt(req.query.limit as string);
+    const limit: number | null =
+      Number.isInteger(limitSolicitado) && limitSolicitado > 0
+        ? Math.min(limitSolicitado, LIMITE_MAXIMO_USUARIOS_COMPLETO)
+        : null;
     const offset = limit ? (page - 1) * limit : 0;
-    const idUsuario = req.query.idUsuario
-      ? parseInt(req.query.idUsuario as string)
-      : null;
 
-    // Si se proporciona idUsuario, filtrar por sus países, congregaciones y campos
+    // El ámbito sale de la sesión. Solo quien tiene ámbito global puede consultar las
+    // unidades de otro obrero con `idUsuario`; para el resto ese parámetro se ignora.
+    const ambito = await obtenerAmbitoCenso(req);
+    const idSolicitado = parseInt(req.query.idUsuario as string);
+    const idUsuario: number | null = ambito.global
+      ? Number.isInteger(idSolicitado) && idSolicitado > 0
+        ? idSolicitado
+        : null
+      : ambito.usuarioId;
+
     let whereCondition: any = {
       estado: ESTADO_USUARIO_ENUM.ACTIVO,
     };
 
     if (idUsuario) {
-      // ✅ OPTIMIZACIÓN 1: Ejecutar consultas en paralelo
-      const [paisesObrero, congregacionesObrero, camposObrero] =
-        await Promise.all([
-          Pais.findAll({
-            where: {
-              [Op.or]: [
-                { idObreroEncargado: idUsuario },
-                { idAdministrador: idUsuario },
-              ],
-            },
-            attributes: ["id"],
-          }),
-          Congregacion.findAll({
-            where: {
-              [Op.or]: [
-                { idObreroEncargado: idUsuario },
-                { idObreroEncargadoDos: idUsuario },
-              ],
-            },
-            attributes: ["id"],
-          }),
-          Campo.findAll({
-            where: {
-              [Op.or]: [
-                { idObreroEncargado: idUsuario },
-                { idObreroEncargadoDos: idUsuario },
-              ],
-            },
-            attributes: ["id"],
-          }),
-        ]);
-
-      const paisIds = paisesObrero.map((p) => p.getDataValue("id"));
-      const congregacionIds = congregacionesObrero.map((c) =>
-        c.getDataValue("id"),
-      );
-      const campoIds = camposObrero.map((c) => c.getDataValue("id"));
+      const unidades = ambito.global ? await consultarUnidadesACargo(idUsuario) : ambito;
+      const paisIds = unidades.paises;
+      const congregacionIds = unidades.congregaciones;
+      const campoIds = unidades.campos;
 
       // Si no tiene países, congregaciones ni campos asignados, retornar vacío
       if (
@@ -574,12 +674,17 @@ export const getResponsabilidadesObrero = async (req: Request, res: Response) =>
   }
 };
 
-export const getUsuario = async (req: Request, res: Response) => {
+export const getUsuario = async (req: CustomRequest, res: Response) => {
   const { id } = req.params;
 
   try {
+    // Lectura: uno mismo, ámbito global, administración de multimedia o feligrés del propio ámbito.
+    const contexto = await obtenerContextoAutorizacion(req);
+    const lecturaGlobal = tieneAlgunPermiso(contexto, GRUPO.ADMIN_MULTIMEDIA);
+    if (!lecturaGlobal && !(await autorizarSobreUsuario(req, res, Number(id)))) return;
+
     const usuario = await Usuario.findByPk(id, {
-      attributes: { exclude: ["resetToken"] },
+      attributes: { exclude: ["resetToken", "password"] },
       include: [
         {
           model: EstadoCivil,
@@ -926,16 +1031,13 @@ export const buscarPorNumeroMita = async (req: Request, res: Response) => {
 };
 
 export const crearUsuario = async (req: CustomRequest, res: Response) => {
-  const transaction: Transaction = await db.transaction();
-  const idUsuarioActual = req.id;
+  const idUsuarioActual = Number(req.id);
 
   try {
     const { body } = req;
     const {
       email,
-      password,
       numeroDocumento,
-      login,
       primerNombre,
       segundoNombre,
       primerApellido,
@@ -945,33 +1047,39 @@ export const crearUsuario = async (req: CustomRequest, res: Response) => {
       congregacion,
     } = body;
 
-    const { pais_id, congregacion_id, campo_id } = congregacion;
+    const { pais_id, congregacion_id, campo_id } = congregacion ?? {};
+
+    // Las credenciales y el estado no se fijan al registrar un feligrés.
+    const datosUsuario: Record<string, unknown> = { ...body };
+    for (const campo of CAMPOS_NO_EDITABLES_DE_USUARIO) delete datosUsuario[campo];
+    datosUsuario.idUsuarioQueRegistra = idUsuarioActual;
 
     // =======================================================================
-    //                          Validaciones
+    //             Validaciones (antes de abrir la transacción)
     // =======================================================================
 
-    const validarExistencia = async (
-      campo: string,
-      valor: string,
-      modelo: any,
-    ) => {
-      if (valor) {
-        const existe = await modelo.findOne({
-          where: { [campo]: valor },
-        });
-        if (existe) {
-          return `Ya existe un usuario con el ${campo} ${valor}`;
-        }
-      }
-      return null;
+    const ambito = await obtenerAmbitoCenso(req);
+    if (
+      !ambito.global &&
+      !ambitoSinUnidades(ambito) &&
+      !(await unidadEnAmbito(ambito, { pais_id, congregacion_id, campo_id }))
+    ) {
+      return res.status(403).json({
+        ok: false,
+        code: "FUERA_DE_AMBITO",
+        msg: "Solo puede registrar feligreses en las congregaciones que tiene a cargo.",
+      });
+    }
+
+    const validarExistencia = async (campo: string, valor: string) => {
+      if (!valor) return null;
+      const existe = await Usuario.findOne({ attributes: ["id"], where: { [campo]: valor } });
+      return existe ? `Ya existe un usuario con el ${campo} ${valor}` : null;
     };
 
-    // Validaciones para email, numeroDocumento, y login
     const errores = await Promise.all([
-      validarExistencia("email", email, Usuario),
-      validarExistencia("numeroDocumento", numeroDocumento, Usuario),
-      validarExistencia("login", login, Usuario),
+      validarExistencia("email", email),
+      validarExistencia("numeroDocumento", numeroDocumento),
     ]);
 
     const mensajeError = errores.find((error) => error !== null);
@@ -983,110 +1091,74 @@ export const crearUsuario = async (req: CustomRequest, res: Response) => {
     //                          Guardar Usuario
     // =======================================================================
 
-    // Encriptar contraseña
-    if (password) {
-      const salt = bcrypt.genSaltSync();
-      body.password = bcrypt.hashSync(password, salt);
-    }
+    const id: number = await db.transaction(async (transaction) => {
+      const nuevoUsuario = await Usuario.create(datosUsuario, { transaction });
+      const nuevoId = nuevoUsuario.getDataValue("id");
 
-    const nuevoUsuario = await Usuario.create(body, {
-      transaction,
+      await eliminarAsociacionesUsuario(nuevoId, transaction);
+      await crearAsociacionesUsuario(nuevoId, ministerios, voluntariados, transaction);
+      await crearCongregacionUsuario(nuevoId, pais_id, congregacion_id, campo_id, transaction);
+      await auditoriaUsuario(nuevoId, idUsuarioActual, AUDITORIAUSUARIO_ENUM.CREACION, transaction);
+
+      return nuevoId;
     });
 
-    const id = nuevoUsuario.getDataValue("id");
-
-    await eliminarAsociacionesUsuario(id, transaction);
-    await crearAsociacionesUsuario(id, ministerios, voluntariados, transaction);
-
-    await crearCongregacionUsuario(
-      id,
-      pais_id,
-      congregacion_id,
-      campo_id,
-      transaction,
-    );
-
-    await auditoriaUsuario(
-      id,
-      Number(idUsuarioActual),
-      AUDITORIAUSUARIO_ENUM.CREACION,
-      transaction,
-    );
-
-    await transaction.commit();
-
-    if (email) {
-      // =======================================================================
-      //                          Enviar Correo Electrónico
-      // =======================================================================
-
-      const templatePath = path.join(
-        __dirname,
-        "../templates/bienvenidoCmarLive.html",
-      );
-
-      const emailTemplate = fs.readFileSync(templatePath, "utf8");
-
-      const nombre: string = `${primerNombre} ${segundoNombre} ${primerApellido} ${segundoApellido}`;
-
-      const personalizarEmail = emailTemplate
-        .replace("{{imagenEmail}}", imagenEmail)
-        .replace("{{nombre}}", nombre)
-        .replace("{{id}}", id);
-
-      await enviarEmail(
-        email,
-        "Bienvenido al censo de la Congregación Mita",
-        personalizarEmail,
-      );
-    }
+    const nombre: string = `${primerNombre} ${segundoNombre} ${primerApellido} ${segundoApellido}`;
 
     res.status(201).json({
       ok: true,
       id,
-      msg: `Se creó el usuario correctamente, ${primerNombre} ${segundoNombre} ${primerApellido} ${segundoApellido}, con el número Mita ${id}`,
+      msg: `Se creó el usuario correctamente, ${nombre}, con el número Mita ${id}`,
     });
 
-    console.info(
-      `Se creó el usuario correctamente, ${primerNombre} ${segundoNombre} ${primerApellido} ${segundoApellido}, con el número Mita ${id}`,
-    );
+    // =======================================================================
+    //     Correo de bienvenida: después de responder y fuera de la transacción
+    // =======================================================================
+    if (email) {
+      const templatePath = path.join(__dirname, "../templates/bienvenidoCmarLive.html");
+      const personalizarEmail = fs
+        .readFileSync(templatePath, "utf8")
+        .replace("{{imagenEmail}}", imagenEmail)
+        .replace("{{nombre}}", nombre)
+        .replace("{{id}}", String(id));
+
+      void Promise.resolve(
+        enviarEmail(email, "Bienvenido al censo de la Congregación Mita", personalizarEmail),
+      ).catch(() => console.error(`No se pudo enviar el correo de bienvenida del usuario ${id}.`));
+    }
   } catch (error) {
-    await transaction.rollback();
+    console.error("Error al crear el usuario:", (error as Error)?.message);
 
-    console.error("Error al crear el usuario:", error);
-
-    res.status(500).json({
-      ok: false,
-      msg: "Error al crear el usuario",
-      error,
-    });
+    if (!res.headersSent) {
+      res.status(500).json({ ok: false, msg: "Error al crear el usuario" });
+    }
   }
 };
 
 export const actualizarUsuario = async (req: CustomRequest, res: Response) => {
-  const transaction = await db.transaction();
-  const idUsuarioActual = req.id;
-
-  const { id } = req.params;
+  const idUsuarioActual = Number(req.id);
+  const id = Number(req.params.id);
   const { body } = req;
   const {
-    password,
     email,
     numeroDocumento,
-    login,
-    direcciones,
     ministerios,
     voluntariados,
     congregacion,
-    idUsuarioQueRegistra,
-    ...campos
+    ...resto
   } = body;
 
+  // Las credenciales, el estado y la foto tienen sus propios endpoints y permisos.
+  const campos: Record<string, unknown> = { ...resto };
+  for (const campo of CAMPOS_NO_EDITABLES_DE_USUARIO) delete campos[campo];
   campos.email = email;
+  // Nadie cambia su propio estado desde su perfil.
+  if (id === idUsuarioActual) delete campos.estado;
 
   try {
-    const usuario = await Usuario.findByPk(id);
+    if (!(await autorizarSobreUsuario(req, res, id))) return;
 
+    const usuario = await Usuario.findByPk(id);
     if (!usuario) {
       return res.status(404).json({
         ok: false,
@@ -1094,142 +1166,95 @@ export const actualizarUsuario = async (req: CustomRequest, res: Response) => {
       });
     }
 
-    const estadoAnterior = usuario.getDataValue("estado") as
-      | ESTADO_USUARIO_ENUM
-      | undefined;
     const accionAuditoriaEstado = getAuditoriaAccionPorEstado(
-      estadoAnterior,
+      usuario.getDataValue("estado") as ESTADO_USUARIO_ENUM | undefined,
       campos.estado as ESTADO_USUARIO_ENUM | undefined,
     );
 
-    if (accionAuditoriaEstado) {
-      console.log("Cambio de estado de usuario:", {
-        usuarioId: Number(id),
-        estadoAnterior,
-        estadoNuevo: campos.estado,
+    // =======================================================================
+    //             Validaciones (antes de abrir la transacción)
+    // =======================================================================
+
+    if (email && usuario.getDataValue("email") !== email) {
+      const existeEmail = await Usuario.findOne({
+        attributes: ["id"],
+        where: { email, id: { [Op.ne]: id } },
       });
+      if (existeEmail) {
+        return res.status(400).json({
+          ok: false,
+          msg: `Ya existe un usuario con este email ${email}`,
+        });
+      }
+      // Si el login era el correo, sigue al correo nuevo.
+      if (
+        usuario.getDataValue("login") &&
+        usuario.getDataValue("login") === usuario.getDataValue("email")
+      ) {
+        campos.login = email;
+      }
+    }
+
+    if (!!numeroDocumento && usuario.getDataValue("numeroDocumento") !== numeroDocumento) {
+      const existeNumeroDocumento = await Usuario.findOne({
+        attributes: ["id"],
+        where: { numeroDocumento, id: { [Op.ne]: id } },
+      });
+      if (existeNumeroDocumento) {
+        return res.status(400).json({
+          ok: false,
+          msg: `Ya existe un usuario con este número de documento ${numeroDocumento}`,
+        });
+      }
+      campos.numeroDocumento = numeroDocumento;
     }
 
     // =======================================================================
     //                          Actualizar Usuario
     // =======================================================================
 
-    if (email && usuario.getDataValue("email") !== email) {
-      const existeEmail = await Usuario.findOne({
-        where: {
-          email: email,
-          id: { [Op.ne]: id },
-        },
-      });
-      campos.email = email;
+    await db.transaction(async (transaction) => {
+      await usuario.update(campos, { transaction });
+      await eliminarAsociacionesUsuario(id, transaction);
+      await crearAsociacionesUsuario(id, ministerios, voluntariados, transaction);
 
-      if (existeEmail) {
-        return res.status(400).json({
-          ok: false,
-          msg: `Ya existe un usuario con este email ${email}`,
-        });
-      } else {
-        campos.email = email;
-        if (
-          usuario.getDataValue("login") &&
-          usuario.getDataValue("login") === usuario.getDataValue("email")
-        )
-          campos.login = email;
+      if (congregacion) {
+        await actualizarCongregacion(
+          id,
+          congregacion.pais_id,
+          congregacion.congregacion_id,
+          congregacion.campo_id,
+          transaction,
+        );
       }
-    }
-
-    // Validar cambios en el número de documento
-    if (
-      !!numeroDocumento &&
-      usuario.getDataValue("numeroDocumento") !== numeroDocumento
-    ) {
-      const existeNumeroDocumento = await Usuario.findOne({
-        where: {
-          numeroDocumento: numeroDocumento,
-          id: { [Op.ne]: id },
-        },
-      });
-
-      if (existeNumeroDocumento) {
-        return res.status(400).json({
-          ok: false,
-          msg: `Ya existe un usuario con este número de documento ${numeroDocumento}`,
-        });
-      } else {
-        campos.numeroDocumento = numeroDocumento;
-      }
-    }
-
-    // Validar cambios en el login
-    if (!!login && usuario.getDataValue("login") !== login) {
-      const existeLogin = await Usuario.findOne({
-        where: {
-          login: login,
-          id: { [Op.ne]: id },
-        },
-      });
-
-      if (existeLogin) {
-        return res.status(400).json({
-          ok: false,
-          msg: `Ya existe un usuario con el login <b>${login}</b>`,
-        });
-      }
-    }
-
-    // Encriptar contraseña
-    if (!!password) {
-      const salt = bcrypt.genSaltSync();
-      campos.password = bcrypt.hashSync(password, salt);
-    }
-
-    // Realizar la actualización
-    const usuarioActualizado = await usuario.update(campos);
-
-    try {
-      await eliminarAsociacionesUsuario(Number(id), transaction);
-
-      await crearAsociacionesUsuario(
-        Number(id),
-        ministerios,
-        voluntariados,
-
-        transaction,
-      );
-
-      await actualizarCongregacion(
-        Number(id),
-        congregacion.pais_id,
-        congregacion.congregacion_id,
-        congregacion.campo_id,
-        transaction,
-      );
 
       await auditoriaUsuario(
-        Number(id),
-        Number(idUsuarioActual),
+        id,
+        idUsuarioActual,
         accionAuditoriaEstado ?? AUDITORIAUSUARIO_ENUM.ACTUALIZACION,
         transaction,
       );
+    });
 
-      await transaction.commit();
-      res.json({
-        ok: true,
-        msg: "Usuario Actualizado",
-        usuario: usuarioActualizado,
-        id,
-      });
-    } catch (error) {
-      await transaction.rollback();
-      console.error("error", error);
+    if (accionAuditoriaEstado && campos.estado !== ESTADO_USUARIO_ENUM.ACTIVO) {
+      await cerrarSesionesDeUsuario(id, "Cambio de estado del usuario");
     }
-  } catch (error) {
-    console.error("Error al actualizar el usuario:", error);
 
-    res.status(500).json({
+    const usuarioActualizado = await Usuario.findByPk(id, {
+      attributes: { exclude: ["password", "resetToken"] },
+    });
+
+    return res.json({
+      ok: true,
+      msg: "Usuario Actualizado",
+      usuario: usuarioActualizado,
+      id,
+    });
+  } catch (error) {
+    console.error("Error al actualizar el usuario:", (error as Error)?.message);
+    return res.status(500).json({
       ok: false,
       msg: "Hable con el administrador, no se logró actualizar el usuario",
-      error,
     });
   }
 };
@@ -1239,6 +1264,14 @@ export const transferirUsuario = async (req: CustomRequest, res: Response) => {
   const { id } = req.params;
   const { campo_id, congregacion_id, pais_id } = body;
   const idUsuarioActual = req.id;
+
+  // Solo se transfiere a un feligrés del propio ámbito (se comprueba antes de abrir la transacción).
+  try {
+    if (!(await autorizarSobreUsuario(req, res, Number(id), { permiteASiMismo: false }))) return;
+  } catch (error) {
+    console.error("Error al validar la transferencia:", (error as Error)?.message);
+    return res.status(500).json({ ok: false, msg: "No fue posible validar los permisos." });
+  }
 
   const transaction = await db.transaction();
 
@@ -1675,198 +1708,167 @@ export const transferirUsuario = async (req: CustomRequest, res: Response) => {
   }
 };
 
+/**
+ * Cambia el estado de un feligrés dentro de una transacción gestionada.
+ * La transacción se confirma o se revierte siempre; nunca queda abierta.
+ */
+const cambiarEstadoUsuario = async (
+  usuarioId: number,
+  idUsuarioActual: number,
+  estado: ESTADO_USUARIO_ENUM,
+  accion: AUDITORIAUSUARIO_ENUM,
+  soloDesde?: ESTADO_USUARIO_ENUM,
+) =>
+  db.transaction(async (transaction) => {
+    const usuario = await Usuario.findByPk(usuarioId, {
+      attributes: ATRIBUTOS_USUARIO_RESPUESTA,
+      transaction,
+    });
+    if (!usuario) return { usuario: null, cambiado: false };
+    if (soloDesde && usuario.getDataValue("estado") !== soloDesde) {
+      return { usuario, cambiado: false };
+    }
+
+    await usuario.update({ estado }, { transaction });
+    await auditoriaUsuario(usuarioId, idUsuarioActual, accion, transaction);
+    return { usuario, cambiado: true };
+  });
+
 export const transcendioUsuario = async (req: CustomRequest, res: Response) => {
-  const { id } = req.params;
-
-  const idUsuarioActual = req.id;
-
-  const transaction = await db.transaction();
+  const id = Number(req.params.id);
 
   try {
-    const usuario = await Usuario.findByPk(id, { transaction });
-    if (usuario) {
-      await usuario.update(
-        { estado: ESTADO_USUARIO_ENUM.TRANSCENDIO },
-        { transaction },
-      );
+    if (!(await autorizarSobreUsuario(req, res, id, { permiteASiMismo: false }))) return;
 
-      await auditoriaUsuario(
-        Number(id),
-        Number(idUsuarioActual),
-        AUDITORIAUSUARIO_ENUM.TRANSCENDIO,
-        transaction,
-      );
-
-      await transaction.commit();
-      res.json({
-        ok: true,
-        msg: `El feligrés transcendió`,
-        id,
-        usuario,
-      });
-    }
-
+    const { usuario } = await cambiarEstadoUsuario(
+      id,
+      Number(req.id),
+      ESTADO_USUARIO_ENUM.TRANSCENDIO,
+      AUDITORIAUSUARIO_ENUM.TRANSCENDIO,
+    );
     if (!usuario) {
-      return res.status(404).json({
-        msg: `Error al trasender el feligrés`,
-      });
+      return res.status(404).json({ ok: false, msg: `Error al trasender el feligrés` });
     }
+
+    await cerrarSesionesDeUsuario(id, "Usuario marcado como transcendido");
+    return res.json({ ok: true, msg: `El feligrés transcendió`, id, usuario });
   } catch (error) {
-    await transaction.rollback();
-    res.status(500).json({
-      msg: "Hable con el administrador",
-      error,
-    });
+    console.error("Error al marcar al feligrés como transcendido:", (error as Error)?.message);
+    return res.status(500).json({ ok: false, msg: "Hable con el administrador" });
   }
 };
 
 export const eliminarUsuario = async (req: CustomRequest, res: Response) => {
-  const { id } = req.params;
-
-  console.log(`Body: ${JSON.stringify(req.body)}`);
-
-  const transaction = await db.transaction();
-  const idUsuarioActual = req.id;
+  const id = Number(req.params.id);
 
   try {
-    const usuario = await Usuario.findByPk(id, { transaction });
-    if (usuario) {
-      await usuario.update(
-        { estado: ESTADO_USUARIO_ENUM.ELIMINADO },
-        { transaction },
-      );
+    if (!(await autorizarSobreUsuario(req, res, id, { permiteASiMismo: false }))) return;
 
-      console.log(`Usuario con id ${id} marcado como eliminado.`);
-
-      await auditoriaUsuario(
-        Number(id),
-        Number(idUsuarioActual),
-        AUDITORIAUSUARIO_ENUM.ELIMINACION,
-        transaction,
-      );
-
-      await transaction.commit();
-      res.json({
-        ok: true,
-        msg: `Se elminó el usuario ${id}`,
-        id,
-        usuario,
-      });
-    }
-
+    const { usuario } = await cambiarEstadoUsuario(
+      id,
+      Number(req.id),
+      ESTADO_USUARIO_ENUM.ELIMINADO,
+      AUDITORIAUSUARIO_ENUM.ELIMINACION,
+    );
     if (!usuario) {
-      return res.status(404).json({
-        msg: `No existe un usuario con el id ${id}`,
-      });
+      return res.status(404).json({ ok: false, msg: `No existe un usuario con el id ${id}` });
     }
+
+    await cerrarSesionesDeUsuario(id, "Usuario eliminado");
+    return res.json({ ok: true, msg: `Se elminó el usuario ${id}`, id, usuario });
   } catch (error) {
-    await transaction.rollback();
-    res.status(500).json({
-      msg: "Hable con el administrador",
-      error,
-    });
+    console.error("Error al eliminar el usuario:", (error as Error)?.message);
+    return res.status(500).json({ ok: false, msg: "Hable con el administrador" });
   }
 };
 
 export const actualizarPermisos = async (req: CustomRequest, res: Response) => {
-  const { id } = req.params;
+  const id = Number(req.params.id);
+  const { usuarioPermiso } = req.body;
 
-  const { body } = req;
-  const { usuarioPermiso } = body;
-
-  const transaction = await db.transaction();
-  const idUsuarioActual = req.id;
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ ok: false, msg: "El id del usuario no es válido." });
+  }
+  if (
+    !Array.isArray(usuarioPermiso) ||
+    usuarioPermiso.some((permisoId) => !Number.isInteger(Number(permisoId)) || Number(permisoId) <= 0)
+  ) {
+    return res.status(400).json({ ok: false, msg: "La lista de permisos no es válida." });
+  }
+  const permisosNuevos = [...new Set<number>(usuarioPermiso.map(Number))];
 
   try {
-    const usuario = await Usuario.findByPk(id, { transaction });
-    if (!usuario) {
-      return res.status(404).json({
-        msg: `No existe un usuario con el id ${id}`,
-      });
+    // La ruta ya exige un permiso de gestión; aquí se protege el permiso ADMINISTRADOR.
+    const [actor, permisosActualesDestino, idPermisoAdministrador] = await Promise.all([
+      obtenerContextoAutorizacion(req),
+      obtenerPermisosDeUsuario(id),
+      obtenerIdPermisoAdministrador(),
+    ]);
+    const motivo = motivoRechazoGestionDeCuenta({
+      actor,
+      permisosActualesDestino,
+      permisosNuevosDestino: permisosNuevos,
+      idPermisoAdministrador,
+    });
+    if (motivo) {
+      return res.status(403).json({ ok: false, code: "SIN_PERMISO", msg: motivo });
     }
 
-    if (usuario) {
-      await agregarPermisos(Number(id), usuarioPermiso, transaction);
+    const usuario = await db.transaction(async (transaction) => {
+      const encontrado = await Usuario.findByPk(id, {
+        attributes: ATRIBUTOS_USUARIO_RESPUESTA,
+        transaction,
+      });
+      if (!encontrado) return null;
 
+      await agregarPermisos(id, permisosNuevos, transaction);
       await auditoriaUsuario(
-        Number(id),
-        Number(idUsuarioActual),
+        id,
+        Number(req.id),
         AUDITORIAUSUARIO_ENUM.ACTUALIZACION_DE_PERMISOS,
         transaction,
       );
-
-      await transaction.commit();
-      res.json({
-        ok: true,
-        msg: `Se agregaron los permisos al usuario`,
-        id,
-        usuario,
-      });
-    }
-  } catch (error) {
-    await transaction.rollback();
-    res.status(500).json({
-      msg: "Hable con el administrador",
-      error,
+      return encontrado;
     });
+
+    if (!usuario) {
+      return res.status(404).json({ ok: false, msg: `No existe un usuario con el id ${id}` });
+    }
+
+    // Los permisos nuevos deben regir de inmediato: se cierran las sesiones abiertas.
+    await cerrarSesionesDeUsuario(id, "Cambio de permisos");
+    return res.json({ ok: true, msg: `Se agregaron los permisos al usuario`, id, usuario });
+  } catch (error) {
+    console.error("Error al actualizar los permisos:", (error as Error)?.message);
+    return res.status(500).json({ ok: false, msg: "Hable con el administrador" });
   }
 };
 
 export const activarUsuario = async (req: CustomRequest, res: Response) => {
-  const { id } = req.params;
-
-  const idUsuarioActual = req.id;
-  const transaction = await db.transaction();
+  const id = Number(req.params.id);
 
   try {
-    const usuario = await Usuario.findByPk(id, { transaction });
-    if (!!usuario) {
-      const primerNombre = await usuario.get().primerNombre;
-      const segundoNombre = await usuario.get().segundoNombre;
-      const primerApellido = await usuario.get().primerApellido;
+    if (!(await autorizarSobreUsuario(req, res, id, { permiteASiMismo: false }))) return;
 
-      if (usuario.get().estado === ESTADO_USUARIO_ENUM.ELIMINADO) {
-        await usuario.update(
-          { estado: ESTADO_USUARIO_ENUM.ACTIVO },
-          { transaction },
-        );
-
-        await auditoriaUsuario(
-          Number(id),
-          Number(idUsuarioActual),
-          AUDITORIAUSUARIO_ENUM.ACTIVACION,
-          transaction,
-        );
-
-        await transaction.commit();
-
-        res.json({
-          ok: true,
-          msg: `El usuario ${primerNombre} ${segundoNombre} ${primerApellido} se activó`,
-          usuario,
-          id: req.id,
-        });
-      } else {
-        return res.status(404).json({
-          ok: false,
-          msg: `El usuario ${primerNombre} ${segundoNombre} ${primerApellido} esta activo`,
-          usuario,
-        });
-      }
-    }
-
+    const { usuario, cambiado } = await cambiarEstadoUsuario(
+      id,
+      Number(req.id),
+      ESTADO_USUARIO_ENUM.ACTIVO,
+      AUDITORIAUSUARIO_ENUM.ACTIVACION,
+      ESTADO_USUARIO_ENUM.ELIMINADO,
+    );
     if (!usuario) {
-      return res.status(404).json({
-        ok: false,
-        msg: `No existe un usuario con el id ${id}`,
-      });
+      return res.status(404).json({ ok: false, msg: `No existe un usuario con el id ${id}` });
     }
+
+    const nombre = `${usuario.getDataValue("primerNombre")} ${usuario.getDataValue("segundoNombre")} ${usuario.getDataValue("primerApellido")}`;
+    if (!cambiado) {
+      return res.status(404).json({ ok: false, msg: `El usuario ${nombre} esta activo`, usuario });
+    }
+    return res.json({ ok: true, msg: `El usuario ${nombre} se activó`, usuario, id: req.id });
   } catch (error) {
-    await transaction.rollback();
-    res.status(500).json({
-      error,
-      msg: "Hable con el administrador",
-    });
+    console.error("Error al activar el usuario:", (error as Error)?.message);
+    return res.status(500).json({ ok: false, msg: "Hable con el administrador" });
   }
 };
 

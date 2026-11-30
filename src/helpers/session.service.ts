@@ -8,8 +8,9 @@ import Congregacion from "../models/congregacion.model";
 import Pais from "../models/pais.model";
 import Campo from "../models/campo.model";
 import db from "../database/connection";
-import { Op, Transaction, UniqueConstraintError } from "sequelize";
+import { Op, Transaction, UniqueConstraintError, WhereOptions } from "sequelize";
 import axios from "axios";
+import { SESIONES_CONFIG } from "../config/sesiones.config";
 
 /**
  * Servicio de gestión de sesiones de usuario
@@ -362,6 +363,40 @@ export const createUserSession = async (
 };
 
 /**
+ * Columnas que usa la validación por petición (`validateUserSession`).
+ * `id` es necesario para que `session.update` escriba por clave primaria.
+ * Si la validación empieza a leer otra columna, hay que añadirla aquí.
+ */
+export const ATRIBUTOS_VALIDACION_SESION = [
+  "id",
+  "tipoEntidad",
+  "sessionType",
+  "isLoginCodeQr",
+  "idUsuario",
+  "idCongregacion",
+  "isActive",
+  "invalidationReason",
+  "lastActivityAt",
+  "expiresAt",
+];
+
+/**
+ * Indica si corresponde escribir `lastActivityAt`: solo cuando el valor guardado
+ * tiene al menos `minutos` de antigüedad (o no es una fecha válida).
+ * Evita un UPDATE por cada petición autenticada.
+ */
+export const debeActualizarActividad = (
+  ultimaActividad: unknown,
+  ahora: Date = new Date(),
+  minutos: number = SESIONES_CONFIG.actividadIntervaloMinutos,
+): boolean => {
+  if (ultimaActividad === null || ultimaActividad === undefined) return true;
+  const ultima = new Date(ultimaActividad as string | number | Date).getTime();
+  if (Number.isNaN(ultima)) return true;
+  return ahora.getTime() - ultima >= minutos * 60 * 1000;
+};
+
+/**
  * Valida si una sesión es válida y está activa
  *
  * Verifica:
@@ -379,11 +414,14 @@ export const validateUserSession = async (
   idEntidad: number,
 ): Promise<SessionValidationResult> => {
   try {
-    // Buscar la sesión en base de datos solo por sessionId primero
+    // Buscar la sesión en base de datos solo por sessionId primero.
+    // Se consulta en cada petición (sin caché) para que la invalidación por
+    // nuevo login siga siendo inmediata; solo se piden las columnas usadas.
     const session = await UserSession.findOne({
       where: {
         sessionId,
       },
+      attributes: ATRIBUTOS_VALIDACION_SESION,
     });
 
     // Caso 1: Sesión no encontrada
@@ -521,10 +559,14 @@ export const validateUserSession = async (
       };
     }
 
-    // Caso 4: Sesión válida - actualizar última actividad
-    await session.update({
-      lastActivityAt: new Date(),
-    });
+    // Caso 4: Sesión válida - actualizar última actividad solo si el valor
+    // guardado ya tiene más de N minutos (SESION_ACTIVIDAD_INTERVALO_MIN).
+    const ahora = new Date();
+    if (debeActualizarActividad(session.getDataValue("lastActivityAt"), ahora)) {
+      await session.update({
+        lastActivityAt: ahora,
+      });
+    }
 
     return {
       isValid: true,
@@ -711,27 +753,100 @@ export const getUserSessions = async (
   }
 };
 
+interface OpcionesBorradoPorLotes {
+  /** Filas por lote. */
+  lote?: number;
+  /** Tope de lotes por ejecución; lo que quede se borra en la siguiente. */
+  maxLotes?: number;
+  /** Columna de clave primaria del modelo. */
+  clavePrimaria?: string;
+}
+
 /**
- * Limpia sesiones expiradas de la base de datos
- * Puede ejecutarse como tarea programada (cron)
+ * Borra por lotes las filas de `modelo` que cumplen `where`.
  *
- * @param daysOld - Número de días de antigüedad para eliminar
+ * Cada lote hace una lectura sin bloqueo de las claves primarias (con LIMIT) y
+ * luego un DELETE por clave primaria: así el borrado solo bloquea las filas que
+ * elimina y no las que recorre, aunque la condición no tenga índice.
+ *
+ * @returns Número de filas eliminadas
+ */
+export const eliminarPorLotes = async (
+  modelo: any,
+  where: WhereOptions,
+  opciones: OpcionesBorradoPorLotes = {},
+): Promise<number> => {
+  const lote = opciones.lote ?? SESIONES_CONFIG.limpiezaLote;
+  const maxLotes = opciones.maxLotes ?? SESIONES_CONFIG.limpiezaMaxLotes;
+  const clavePrimaria = opciones.clavePrimaria ?? "id";
+  let eliminadas = 0;
+
+  for (let i = 0; i < maxLotes; i += 1) {
+    const filas: any[] = await modelo.findAll({
+      where,
+      attributes: [clavePrimaria],
+      order: [[clavePrimaria, "ASC"]],
+      limit: lote,
+      raw: true,
+    });
+    if (!filas.length) break;
+
+    const borradas = Number(
+      await modelo.destroy({
+        where: { [clavePrimaria]: filas.map((fila) => fila[clavePrimaria]) },
+      }),
+    );
+    eliminadas += borradas || 0;
+
+    // Último lote, o nada borrado (otra instancia se adelantó): no insistir.
+    if (filas.length < lote || !borradas) break;
+  }
+
+  return eliminadas;
+};
+
+/**
+ * Limpia sesiones antiguas de la base de datos. Se ejecuta desde el cron diario
+ * `src/crons/cleanExpiredSessions.ts`.
+ *
+ * Borra, por lotes:
+ * - sesiones invalidadas (`isActive = false`) hace más de `daysOld` días, y
+ * - sesiones cuyo `expiresAt` venció hace más de `daysOld` días aunque nunca
+ *   se hayan invalidado (caso habitual de las sesiones QR).
+ *
+ * `daysOld` nunca baja de 2 días para conservar el historial de 48 horas que
+ * muestra el listado de sesiones (`getActiveSessionsWithUserInfo`).
+ *
+ * @param daysOld - Días de antigüedad a conservar (por defecto SESION_RETENCION_DIAS, 30)
+ * @returns Número de sesiones eliminadas (0 si hubo un error, que queda registrado)
  */
 export const cleanExpiredSessions = async (
-  daysOld: number = 30,
+  daysOld: number = SESIONES_CONFIG.retencionDias,
+  opciones: OpcionesBorradoPorLotes = {},
 ): Promise<number> => {
   try {
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - daysOld);
+    const dias = Number.isFinite(daysOld) ? Math.max(daysOld, 2) : 30;
+    const cutoffDate = new Date(Date.now() - dias * 24 * 60 * 60 * 1000);
 
-    const result = await UserSession.destroy({
-      where: {
-        isActive: false,
-        invalidatedAt: {
-          [Op.lt]: cutoffDate,
-        },
+    const result = await eliminarPorLotes(
+      UserSession,
+      {
+        [Op.or]: [
+          {
+            isActive: false,
+            invalidatedAt: {
+              [Op.lt]: cutoffDate,
+            },
+          },
+          {
+            expiresAt: {
+              [Op.lt]: cutoffDate,
+            },
+          },
+        ],
       },
-    });
+      opciones,
+    );
 
     console.info(`Limpieza de sesiones: ${result} sesiones eliminadas`);
     return result;
@@ -1106,6 +1221,8 @@ export default {
   getUserSessions,
   parseDeviceInfo,
   cleanExpiredSessions,
+  eliminarPorLotes,
+  debeActualizarActividad,
   getActiveSessionsWithUserInfo,
   getLocationFromIP,
   getActiveSessionsByEntity,
