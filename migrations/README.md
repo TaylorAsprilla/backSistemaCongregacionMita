@@ -44,6 +44,31 @@ mysql -u root -ptaylor89 sistemaCMI_dev < migrations/001-add-categoria-profesion
 
 ## Migraciones Disponibles
 
+### 020-usuario-idioma-preferido.sql
+
+Agrega `usuario.idioma_preferido` (`VARCHAR(5) NULL`), donde se guarda el idioma que el
+usuario eligió para la aplicación (`es`, `en`, `fr`, `it`). `NULL` significa sin
+preferencia: el frontend usa el idioma del navegador. No usa `ENUM` ni `CHECK` (la lista
+de idiomas está en `src/config/idiomas.config.ts`), no modifica datos existentes y es
+idempotente: si la columna ya existe, no hace nada. Ver `docs/IDIOMAS.md`.
+
+**Orden de despliegue:** puede aplicarse antes o después del backend. El código tolera
+su ausencia (la columna no está declarada en el modelo `Usuario`; se usa SQL directo):
+sin ella el idioma guardado se informa como `null` y `PUT /api/preferencias/idioma`
+responde `503 IDIOMA_NO_DISPONIBLE`, es decir, no se puede guardar la preferencia.
+
+**Verificación:**
+
+```sql
+SHOW COLUMNS FROM usuario LIKE 'idioma_preferido';
+```
+
+**Rollback** (se pierden las preferencias guardadas):
+
+```sql
+ALTER TABLE usuario DROP COLUMN idioma_preferido;
+```
+
 ### 019-cron-envio.sql
 
 Crea la tabla `cron_envio`, donde los crons de correo (`notifyExpiration` y

@@ -60,6 +60,7 @@ import mensajeInformativoRoutes from "./routes/mensajeInformativo.routes";
 import healthRoutes from "./routes/health.routes";
 import fotoPerfilRoutes from "./routes/fotoPerfil.routes";
 import notificacionRoutes from "./routes/notificacion.routes";
+import preferenciasRoutes from "./routes/preferencias.routes";
 
 import cors from "cors";
 import db from "./database/connection";
@@ -139,6 +140,7 @@ class Server {
     cron: "/api/cron",
     fotoPerfil: "/api/foto-perfil",
     notificaciones: "/api/notificaciones",
+    preferencias: "/api/preferencias",
     health: "/api/health",
   };
 
@@ -260,6 +262,7 @@ class Server {
     this.app.use(this.apiPaths.mensajesInformativos, mensajeInformativoRoutes);
     this.app.use(this.apiPaths.fotoPerfil, fotoPerfilRoutes);
     this.app.use(this.apiPaths.notificaciones, notificacionRoutes);
+    this.app.use(this.apiPaths.preferencias, preferenciasRoutes);
 
     // Middleware para rutas no encontradas (404)
     this.app.use(notFoundHandler);
