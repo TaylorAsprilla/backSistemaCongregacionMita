@@ -591,10 +591,10 @@ export const forgotPassword = async (req: Request, res: Response) => {
       `
       : usuario.getDataValue("congregacion");
   } catch (error) {
-    res.status(500).json({
+    console.error("Error al preparar el restablecimiento de contraseña:", (error as Error)?.message);
+    return res.status(500).json({
       ok: false,
       msg: "Hable con el administrador",
-      error,
     });
   }
 
@@ -705,15 +705,14 @@ export const forgotPassword = async (req: Request, res: Response) => {
     return res.status(500).json({
       ok: false,
       msg: "No se pudo enviar el correo electrónico",
-      error,
     });
   }
 
+  // El enlace de restablecimiento viaja SOLO por correo. Nunca se devuelve en la respuesta:
+  // quien lo recibiera podría cambiar la contraseña sin tener acceso al correo de la cuenta.
   res.json({
     ok: true,
     msg: mensaje,
-    token,
-    login,
   });
 };
 
@@ -727,7 +726,7 @@ export const crearNuevoPassword = async (req: Request, res: Response) => {
   let hashedPassword;
   let tokenPayload;
 
-  if (!resetToken && !nuevoPassword) {
+  if (!resetToken || !nuevoPassword) {
     return res.status(404).json({
       ok: false,
       msg: "Todos los campos son requeridos",
@@ -764,30 +763,36 @@ export const crearNuevoPassword = async (req: Request, res: Response) => {
       msg: `El vínculo de restablecimiento de contraseña ha <b>expirado.</b>
              Recuerda que el vínculo es válido durante 10 minutos tras la recepción del correo electrónico.</p>
             <p> Por favor vuelva a reestablecer la contraseña</p>`,
-      error,
     });
   }
 
   try {
-    salt = bcrypt.genSaltSync();
-    hashedPassword = bcrypt.hashSync(nuevoPassword, salt);
+    hashedPassword = await bcrypt.hash(String(nuevoPassword), 10);
 
-    // Actualizar la contraseña en la entidad correspondiente
+    // Actualizar la contraseña y anular el enlace: es de un solo uso.
     await entidad.update({ password: hashedPassword, resetToken: null });
 
-    // Limpiar el resetToken después de usarlo
-    // await entidad.update({ resetToken: null });
+    // La contraseña anterior deja de servir: se cierran las sesiones abiertas de la cuenta.
+    try {
+      await invalidateAllUserSessions(
+        usuario ? Number(entidad.getDataValue("id")) : undefined,
+        usuario ? undefined : Number(entidad.getDataValue("id")),
+        "Restablecimiento de contraseña",
+      );
+    } catch (error) {
+      console.error("No se pudieron cerrar las sesiones tras el restablecimiento.");
+    }
   } catch (error) {
-    return res.status(404).json({
+    console.error("Error al restablecer la contraseña:", (error as Error)?.message);
+    return res.status(500).json({
       ok: false,
       msg: "Hable con el administrador",
-      error,
     });
   }
+  // No se devuelve la cuenta: incluiría la contraseña cifrada.
   res.json({
     ok: true,
     msg: "La contraseña se cambió satisfactoriamente",
-    usuarioActualizado: entidad,
   });
 };
 
