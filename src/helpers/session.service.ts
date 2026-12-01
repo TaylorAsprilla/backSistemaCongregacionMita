@@ -868,6 +868,8 @@ export const cleanExpiredSessions = async (
 export const getActiveSessionsWithUserInfo = async (
   limit: number = 100,
   offset: number = 0,
+  /** Condición alternativa (filtros del monitoreo). Sin ella: abiertas + cerradas de 48 h. */
+  condicion?: WhereOptions,
 ): Promise<any> => {
   try {
     const now = new Date();
@@ -879,7 +881,7 @@ export const getActiveSessionsWithUserInfo = async (
     const activeSessions = await UserSession.findAll({
       limit: limit, // Limitar resultados
       offset: offset, // Paginación
-      where: {
+      where: condicion ?? {
         [Op.or]: [
           // Condición 1: Sesiones activas (sin importar cuándo se crearon)
           {
