@@ -422,6 +422,7 @@ function crearEmisores({
   paises = [],
   obrerosPais = {},
   administradores = [],
+  responsablesPorCongregacion = {},
   alertas = [],
   contextoAlertas = {},
   env = {},
@@ -473,6 +474,8 @@ function crearEmisores({
       obtenerAprobadoresDeSolicitante: async () => [],
       obtenerObrerosPais: async (paisId) => obrerosPais[paisId] ?? [],
       obtenerResponsablesCongregacion: async (id) => congregaciones[id] ?? null,
+      obtenerResponsablesPorCongregacion: async (ids) =>
+        new Map(ids.filter((id) => responsablesPorCongregacion[id]).map((id) => [id, responsablesPorCongregacion[id]])),
       unicos: (...v) => [...new Set(v.flat().map(Number).filter((n) => Number.isInteger(n) && n > 0))],
     },
   });
@@ -592,6 +595,34 @@ test("recordatorio de informe pendiente: no se repite el mismo día ni fuera de 
   assert.equal(otro.creadas.length, 0);
 });
 
+test("recordatorio de informe pendiente: una congregación sin obrero no cuenta como pendiente", async () => {
+  const { eventos, creadas } = crearEmisores({
+    listaCongregaciones: [
+      { id: 3, congregacion: "Bogotá", pais_id: 1, idObreroEncargado: 5, idObreroEncargadoDos: null },
+      { id: 4, congregacion: "Sin obrero", pais_id: 1, idObreroEncargado: null, idObreroEncargadoDos: null },
+    ],
+    paises: [{ id: 1, pais: "Colombia" }],
+    obrerosPais: { 1: [20] },
+    administradores: [1],
+  });
+  await eventos.generarRecordatoriosInformePendiente(new Date("2026-10-12T15:00:00Z"));
+
+  const admin = creadas.find((c) => c.tipo === "INFORME_PENDIENTE_ADMIN");
+  assert.match(admin.mensaje, /^1 congregación/, "solo cuenta la que tiene obrero");
+  const pais = creadas.find((c) => c.tipo === "INFORME_PENDIENTE_PAIS");
+  assert.match(pais.mensaje, /Bogotá/);
+  assert.doesNotMatch(pais.mensaje, /Sin obrero/);
+
+  // Si ninguna congregación pendiente tiene obrero, no se avisa a nadie.
+  const soloSinObrero = crearEmisores({
+    listaCongregaciones: [{ id: 4, congregacion: "Sin obrero", pais_id: 1, idObreroEncargado: null, idObreroEncargadoDos: null }],
+    paises: [{ id: 1, pais: "Colombia" }],
+    administradores: [1],
+  });
+  await soloSinObrero.eventos.generarRecordatoriosInformePendiente(new Date("2026-10-12T15:00:00Z"));
+  assert.equal(soloSinObrero.creadas.length, 0);
+});
+
 test("umbrales de recordatorio configurables por entorno", async () => {
   const { eventos, creadas } = crearEmisores({ ...escenarioPendientes(), env: { NOTIF_INFORME_DIAS_ANTES: "10, 5" } });
   await eventos.generarRecordatoriosInformePendiente(new Date("2026-10-08T15:00:00Z")); // faltan ~6 días
@@ -649,11 +680,122 @@ test("alertas de supervisión: respeta cobertura, tope por ejecución y sin admi
     alertas: Array.from({ length: 10 }, (_, i) => alerta({ id: `X-${i}` })),
   });
   await muchas.eventos.generarAlertasSupervision(new Date("2026-11-18T10:00:00Z"));
-  assert.equal(muchas.creadas.length, 3);
+  const individuales = muchas.creadas.filter((c) => c.tipo !== "SUPERVISION_RESUMEN");
+  assert.equal(individuales.length, 3);
+  // Las que superan el tope no se pierden: un único aviso remite al tablero.
+  const resumen = muchas.creadas.filter((c) => c.tipo === "SUPERVISION_RESUMEN");
+  assert.equal(resumen.length, 1);
+  assert.match(resumen[0].mensaje, /10 alertas.*primeras 3/);
+  assert.equal(resumen[0].claveEvento, "SUPERVISION_RESUMEN:2026-T3");
 
   const sinAdmins = crearEmisores({ administradores: [], alertas: [alerta()] });
   await sinAdmins.eventos.generarAlertasSupervision(new Date("2026-11-18T10:00:00Z"));
   assert.equal(sinAdmins.creadas.length, 0);
+});
+
+test("alertas de supervisión: el obrero de Ciudad recibe todas las de su congregación y solo las suyas", async () => {
+  const favorable = alerta({
+    id: "CONGREGACION-3-INCREMENTO-visitasTotales",
+    tipo: "INCREMENTO",
+    nivel: "INFORMATIVA",
+    mensaje: "Visitas pastorales totales aumentó 20 % en Q3 2026 respecto a Q2 2026 (10 → 12).",
+  });
+  const sinInforme = alerta({ id: "CONGREGACION-3-INFORME_PENDIENTE", tipo: "INFORME_PENDIENTE" });
+  const deOtra = alerta({ id: "CONGREGACION-9-DISMINUCION-asistenciaGeneral", unidad: { tipo: "CONGREGACION", id: 9, nombre: "Cali" } });
+  const deCampo = alerta({ id: "CAMPO-4-DISMINUCION-asistenciaGeneral", unidad: { tipo: "CAMPO", id: 3, nombre: "Campo" } });
+
+  const { eventos, creadas } = crearEmisores({
+    administradores: [1],
+    responsablesPorCongregacion: { 3: [5, 6], 9: [7] },
+    alertas: [alerta(), favorable, sinInforme, deOtra, deCampo],
+  });
+  await eventos.generarAlertasSupervision(new Date("2026-11-18T10:00:00Z"));
+
+  const paraObreros = creadas.filter((c) => c.tipo.startsWith("SUPERVISION_CIUDAD_"));
+  const de = (usuarioId) => paraObreros.filter((c) => c.usuarioId === usuarioId);
+
+  // Cada responsable de la congregación 3 recibe sus tres alertas, incluida la de informe no entregado.
+  assert.equal(de(5).length, 3);
+  assert.equal(de(6).length, 3);
+  // El responsable de la congregación 9 solo ve la suya; los campos no generan avisos.
+  assert.equal(de(7).length, 1);
+  assert.match(de(7)[0].claveEvento, /CONGREGACION-9-/);
+  assert.ok(paraObreros.every((c) => c.entidadTipo === "CONGREGACION"));
+
+  // Nunca en la categoría administrativa, que solo ve quien entra al tablero general.
+  assert.ok(paraObreros.every((c) => c.categoria === "INFORMATIVA"));
+  assert.ok(paraObreros.every((c) => c.urlDestino === "/sistema/dashboard-informes-obrero?anio=2026&trimestre=3"));
+
+  const atencion = de(5).find((c) => c.tipo === "SUPERVISION_CIUDAD_DISMINUCION");
+  assert.equal(atencion.titulo, "Punto de atención en su congregación");
+  assert.match(atencion.mensaje, /12,5 %.*Le recomendamos revisarlo/);
+  assert.equal(atencion.claveEvento, "SUPERVISION_CIUDAD:CONGREGACION-3-DISMINUCION-asistenciaGeneral:2026-T3");
+
+  const bueno = de(5).find((c) => c.tipo === "SUPERVISION_CIUDAD_INCREMENTO");
+  assert.equal(bueno.titulo, "Aspecto favorable en su congregación");
+  assert.doesNotMatch(bueno.mensaje, /recomendamos/);
+
+  // Repetir la tarea no duplica nada.
+  const total = creadas.length;
+  await eventos.generarAlertasSupervision(new Date("2026-11-19T10:00:00Z"));
+  assert.equal(creadas.length, total);
+});
+
+test("alertas de supervisión al obrero: tope por congregación, primero los puntos de atención, y se puede desactivar", async () => {
+  const favorables = Array.from({ length: 4 }, (_, i) => alerta({ id: `CONGREGACION-3-INCREMENTO-${i}`, tipo: "INCREMENTO", nivel: "INFORMATIVA" }));
+  const atencion = alerta({ id: "CONGREGACION-3-DISMINUCION-x" });
+  const conTope = crearEmisores({
+    responsablesPorCongregacion: { 3: [5] },
+    env: { NOTIF_SUPERVISION_MAX_CONGREGACION: "2" },
+    alertas: [...favorables, atencion],
+  });
+  await conTope.eventos.generarAlertasSupervision(new Date("2026-11-18T10:00:00Z"));
+  assert.equal(conTope.creadas.length, 2);
+  assert.ok(conTope.creadas.some((c) => c.tipo === "SUPERVISION_CIUDAD_DISMINUCION"), "el punto de atención entra aunque llegue al final");
+
+  const desactivado = crearEmisores({
+    responsablesPorCongregacion: { 3: [5] },
+    env: { NOTIF_SUPERVISION_RESPONSABLES: "false" },
+    alertas: [alerta()],
+  });
+  await desactivado.eventos.generarAlertasSupervision(new Date("2026-11-18T10:00:00Z"));
+  assert.equal(desactivado.creadas.length, 0);
+
+  // Sin responsables asignados no se crea nada.
+  const sinResponsables = crearEmisores({ alertas: [alerta()] });
+  await sinResponsables.eventos.generarAlertasSupervision(new Date("2026-11-18T10:00:00Z"));
+  assert.equal(sinResponsables.creadas.length, 0);
+});
+
+test("alertas sin comparación: sin obrero solo a administración; secciones sin registros también al obrero", async () => {
+  const sinObrero = alerta({
+    id: "CONGREGACION-9-SIN_OBRERO",
+    tipo: "SIN_OBRERO",
+    unidad: { tipo: "CONGREGACION", id: 9, nombre: "Cali" },
+    mensaje: "La congregación ciudad Cali no tiene obrero asignado, por lo que nadie puede entregar su informe de Q3 2026.",
+  });
+  const secciones = alerta({
+    id: "CONGREGACION-3-SECCIONES_SIN_REGISTROS",
+    tipo: "SECCIONES_SIN_REGISTROS",
+    mensaje: "El informe de Q3 2026 de la congregación ciudad Bogotá se cerró sin registros en las secciones: Visitas, Metas. Si no hubo novedades en ellas, no requiere acción.",
+  });
+  const { eventos, creadas } = crearEmisores({
+    administradores: [1],
+    responsablesPorCongregacion: { 3: [5] },
+    alertas: [sinObrero, secciones],
+  });
+  await eventos.generarAlertasSupervision(new Date("2026-11-18T10:00:00Z"));
+
+  const admin = creadas.filter((c) => c.usuarioId === 1);
+  assert.deepEqual(admin.map((c) => c.titulo).sort(), [
+    "Congregación sin obrero asignado",
+    "Informe cerrado con secciones sin registros",
+  ]);
+
+  const obrero = creadas.filter((c) => c.usuarioId === 5);
+  assert.equal(obrero.length, 1, "una congregación sin obrero no tiene a quién avisar");
+  assert.equal(obrero[0].tipo, "SUPERVISION_CIUDAD_SECCIONES_SIN_REGISTROS");
+  assert.match(obrero[0].mensaje, /no requiere acción.$/, "no repite la recomendación genérica");
 });
 
 test("solicitud aprobada/rechazada: informa a la persona que la hizo", async () => {

@@ -51,6 +51,8 @@ Migración `migrations/017-notificaciones.sql` (tabla nueva, no toca datos exist
 | Informe pendiente a N días de la fecha límite | PENDIENTE | Responsables de cada Congregación Ciudad sin informe cerrado; Obrero País (resumen por país). |
 | Informes sin entregar (resumen) | ADMINISTRATIVA | Administradores. |
 | Alertas del Dashboard de Supervisión (variaciones, tendencias, asuntos recurrentes) | ADMINISTRATIVA | Solo quienes tienen el permiso autorizado del dashboard (`DASHBOARD_SUPERVISION_CONFIG.rolesAutorizados`). |
+| Alertas de su propia congregación: puntos de atención y aspectos favorables (variaciones, tendencias, asunto recurrente, informe no entregado) | INFORMATIVA | Responsables vigentes de la Congregación Ciudad. Enlazan a su panel de informes. Clave `SUPERVISION_CIUDAD:{alerta}:{año}-T{trimestre}` |
+| Aviso de que hay más alertas que el tope (`SUPERVISION_RESUMEN`) | ADMINISTRATIVA | Quienes pueden ver el dashboard; una vez por periodo |
 | Nueva solicitud multimedia (correo verificado) | SOLICITUD | Aprobadores multimedia con responsabilidad sobre el país / congregación / campo de la persona. |
 | Solicitud aprobada / rechazada | SOLICITUD | La persona que hizo la solicitud. |
 | Solicitudes pendientes (semanal) | PENDIENTE | Aprobadores multimedia con pendientes en su ámbito. |
@@ -77,6 +79,8 @@ Reglas:
 | `NOTIF_RETENCION_LEIDAS_DIAS` | `90` | Las leídas se depuran pasado este tiempo. |
 | `NOTIF_RETENCION_NO_LEIDAS_DIAS` | `365` | Las no leídas se depuran pasado este tiempo. |
 | `NOTIF_SUPERVISION_MAX` | `200` | Tope de alertas nuevas por administrador y ejecución. |
+| `NOTIF_SUPERVISION_RESPONSABLES` | `true` | `false` desactiva las alertas a los responsables de cada Congregación Ciudad. |
+| `NOTIF_SUPERVISION_MAX_CONGREGACION` | `15` | Tope de alertas por congregación y periodo para sus responsables (primero los puntos de atención). |
 
 ## Actualización automática
 

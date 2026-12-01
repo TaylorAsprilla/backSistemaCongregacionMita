@@ -43,6 +43,7 @@ import {
   obtenerIdPermisoAdministrador,
   obtenerPermisosDeUsuario,
 } from "../services/autorizacion/permisos";
+import { leerIdiomaPreferido } from "../services/preferenciasUsuario";
 
 const { verificarLink, jwtSecretReset, imagenEmail, urlCmarLive, ip } =
   config[process.env.NODE_ENV || "development"];
@@ -131,12 +132,18 @@ export const login = async (req: Request, res: Response) => {
       // No bloqueamos el login si falla la auditoría
     }
 
+    // Idioma guardado en el perfil (null = sin preferencia). Solo los usuarios tienen perfil;
+    // la lectura nunca lanza, así que no puede impedir el login.
+    const idiomaPreferido =
+      entidadTipo === "usuario" ? await leerIdiomaPreferido(Number(idEntidad)) : null;
+
     // Devolvemos la respuesta
     res.json({
       ok: true,
       token: token,
       entidadTipo,
       usuario: entidad,
+      idiomaPreferido,
       sessionInfo: {
         sessionId: sessionId,
         sessionType: "NORMAL",
@@ -336,6 +343,8 @@ export const renewToken = async (req: CustomRequest, res: Response) => {
         ok: true,
         token,
         usuario: buscarUsuario,
+        // Idioma guardado en el perfil (null = sin preferencia); la lectura nunca lanza.
+        idiomaPreferido: await leerIdiomaPreferido(Number(buscarUsuario.getDataValue("id"))),
       });
     } else {
       buscarCongregacion = await Congregacion.findOne({
@@ -354,6 +363,8 @@ export const renewToken = async (req: CustomRequest, res: Response) => {
           ok: true,
           token,
           congregacion: buscarCongregacion,
+          // Las congregaciones no tienen perfil: el idioma queda solo en el navegador.
+          idiomaPreferido: null,
         });
       } else {
         res.status(404).json({

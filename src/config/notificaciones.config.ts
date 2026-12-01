@@ -38,5 +38,9 @@ export const NOTIFICACIONES_CONFIG = {
     tiposExcluidos: ["INFORME_PENDIENTE"] as string[],
     /** Tope de alertas nuevas por administrador en cada ejecución. */
     maximoPorEjecucion: entero(process.env.NOTIF_SUPERVISION_MAX, 200),
+    /** Los responsables de cada Congregación Ciudad reciben las alertas de su congregación. */
+    notificarResponsables: process.env.NOTIF_SUPERVISION_RESPONSABLES !== "false",
+    /** Tope de alertas por congregación y periodo para sus responsables. */
+    maximoPorCongregacion: entero(process.env.NOTIF_SUPERVISION_MAX_CONGREGACION, 15),
   },
 };

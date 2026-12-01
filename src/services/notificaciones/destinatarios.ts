@@ -58,6 +58,34 @@ export const obtenerResponsablesCongregacion = async (congregacionId: number) =>
 };
 
 /**
+ * Responsables vigentes (usuarios ACTIVO) de varias Congregaciones Ciudad activas, en una sola
+ * consulta. Devuelve congregación -> ids de sus responsables.
+ */
+export const obtenerResponsablesPorCongregacion = async (
+  congregacionIds: number[],
+): Promise<Map<number, number[]>> => {
+  const resultado = new Map<number, number[]>();
+  const ids = unicos(congregacionIds);
+  if (!ids.length) return resultado;
+
+  const filas = await db.query<{ congregacion_id: number; usuario_id: number }>(
+    `SELECT c.id AS congregacion_id, u.id AS usuario_id
+       FROM congregacion c
+       INNER JOIN usuario u
+          ON u.id IN (c.idObreroEncargado, c.idObreroEncargadoDos)
+         AND u.estado = :activo
+      WHERE c.id IN (:ids)
+        AND c.estado = 1`,
+    { type: QueryTypes.SELECT, replacements: { ids, activo: "ACTIVO" } },
+  );
+  for (const fila of filas) {
+    const congregacionId = Number(fila.congregacion_id);
+    resultado.set(congregacionId, unicos(resultado.get(congregacionId) ?? [], fila.usuario_id));
+  }
+  return resultado;
+};
+
+/**
  * Obreros País que supervisan ese país: el encargado del país que además conserva el permiso de
  * Obrero País (misma regla que `obtenerContextoObreroPais`, usada al autorizar informes).
  */

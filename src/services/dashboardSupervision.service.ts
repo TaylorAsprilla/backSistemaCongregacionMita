@@ -23,6 +23,8 @@ import {
 } from "../types/dashboardSupervision.dto";
 import {
   alertaInformePendiente,
+  alertaSeccionesSinRegistros,
+  alertaSinObrero,
   alertasAsuntosRecurrentes,
   alertasTendencia,
   alertasVariacion,
@@ -38,7 +40,11 @@ import {
   normalizarTexto,
 } from "./dashboardSupervision/clasificacion";
 import * as consultas from "./dashboardSupervision/consultas";
-import { ciudadesDelDetalle, unidadesInformantes } from "./dashboardSupervision/alcance";
+import {
+  ciudadesDelDetalle,
+  cuentaEnEstadisticas,
+  unidadesInformantes,
+} from "./dashboardSupervision/alcance";
 import { CatalogoJerarquia, parsearFiltros, validarJerarquia } from "./dashboardSupervision/jerarquia";
 import {
   agregarInformes,
@@ -383,6 +389,21 @@ const calcularAlertasUnidad = (ds: Dataset, unidad: Unidad): AlertaDTO[] => {
 
   if (estadoUnidad(ds, unidad) === "PENDIENTE" && !ds.contexto.integridad.informesSinAmbitoPeriodo) {
     alertas.push(alertaInformePendiente(unidad.ref, etiqueta));
+  }
+
+  // Alertas que no dependen de comparar periodos. Igual que el estado de entrega, no se
+  // calculan si el periodo tiene informes antiguos sin congregación asignada: no se puede
+  // saber a qué unidad pertenecen.
+  if (!ds.contexto.integridad.informesSinAmbitoPeriodo) {
+    if (estadoUnidad(ds, unidad) === "SIN_OBRERO") {
+      alertas.push(alertaSinObrero(unidad.ref, etiqueta));
+    }
+    const seccionesSinRegistros = alertaSeccionesSinRegistros(
+      unidad.ref,
+      agregadoCerrado(ds, unidad, ds.periodo),
+      etiqueta,
+    );
+    if (seccionesSinRegistros) alertas.push(seccionesSinRegistros);
   }
 
   if (ds.contexto.coberturaTemporal.comparable) alertas.push(
@@ -793,6 +814,8 @@ export const obtenerResumen = async (filtros: FiltrosDashboard): Promise<Resumen
   const total = agregadoDeInformes(ds, informesPeriodo(ds, ciudades, ds.periodo));
   const { unidadesComparadas } = conjuntosComparables(ds, ciudades);
   const alertas = todasLasAlertas(ds);
+  const unidadesContadas = ds.unidades.filter(cuentaEnEstadisticas);
+  const ciudadesContadas = ciudades.filter(cuentaEnEstadisticas);
 
   const unSoloPais =
     filtros.pais_id !== null || filtros.congregacion_id !== null || filtros.campo_id !== null;
@@ -800,11 +823,13 @@ export const obtenerResumen = async (filtros: FiltrosDashboard): Promise<Resumen
   return {
     contexto: ds.contexto,
     cobertura: {
-      unidades: ds.unidades.length,
+      // Los totales no cuentan las Congregaciones Ciudad y Campo sin obrero a cargo;
+      // las ciudades sin obrero se informan aparte en `sinObrero`.
+      unidades: unidadesContadas.length,
       porTipo: {
-        PAIS: ds.unidades.filter((u) => u.ref.tipo === "PAIS").length,
-        CONGREGACION: ds.unidades.filter((u) => u.ref.tipo === "CONGREGACION").length,
-        CAMPO: ds.unidades.filter((u) => u.ref.tipo === "CAMPO").length,
+        PAIS: unidadesContadas.filter((u) => u.ref.tipo === "PAIS").length,
+        CONGREGACION: unidadesContadas.filter((u) => u.ref.tipo === "CONGREGACION").length,
+        CAMPO: unidadesContadas.filter((u) => u.ref.tipo === "CAMPO").length,
       },
       conObrero,
       entregados: contar("ENTREGADO"),
@@ -825,7 +850,8 @@ export const obtenerResumen = async (filtros: FiltrosDashboard): Promise<Resumen
     indicadores: construirIndicadores(ds, total, ciudades),
     asistenciaPorServicio: construirAsistenciaPorServicio(ds, total, ciudades),
     variacionPorServicio: (() => {
-      const porUnidad = ciudades.map((u) => variacionesUnidad(ds, u, INDICADORES_SERVICIO));
+      // La distribución por variación cuenta congregaciones: solo las que tienen obrero.
+      const porUnidad = ciudadesContadas.map((u) => variacionesUnidad(ds, u, INDICADORES_SERVICIO));
       return SERVICIOS_VARIACION.map((s) => ({
         clave: s.clave,
         etiqueta: s.etiqueta,
@@ -971,8 +997,12 @@ export const obtenerUnidades = async (
     alertas: ds.alertasPorUnidad.get(unidad.clave)?.length ?? 0,
   }));
 
+  // Las Congregaciones Ciudad y Campo sin obrero no aparecen en la tabla, salvo que se pida
+  // expresamente ese estado para consultarlas.
+  const pideSinObrero = opciones.estado === "SIN_OBRERO";
   filas = filas.filter(
     (f) =>
+      (pideSinObrero || f.unidad.tipo === "PAIS" || f.obrerosIds.length > 0) &&
       (!opciones.tipo || f.unidad.tipo === opciones.tipo) &&
       (!opciones.estado || f.estadoEntrega === opciones.estado) &&
       (!grupos || grupos.includes(grupoDeVariacion(f.indicadores[servicio!.indicador]))) &&

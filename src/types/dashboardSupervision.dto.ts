@@ -209,6 +209,8 @@ export interface TendenciasDTO {
 
 export type TipoAlerta =
   | "INFORME_PENDIENTE"
+  | "SIN_OBRERO"
+  | "SECCIONES_SIN_REGISTROS"
   | "DISMINUCION"
   | "INCREMENTO"
   | "TENDENCIA_DISMINUCION"
@@ -233,6 +235,8 @@ export interface AlertaDTO {
     variaciones?: number[];
     trimestres?: number;
     asunto?: string;
+    /** Secciones del informe cerrado que quedaron sin registros. */
+    secciones?: string[];
   };
 }
 

@@ -24,6 +24,8 @@ const nombreUnidad = (unidad: UnidadRef) => {
 
 export const ORDEN_TIPOS_ALERTA: TipoAlerta[] = [
   "INFORME_PENDIENTE",
+  "SIN_OBRERO",
+  "SECCIONES_SIN_REGISTROS",
   "TENDENCIA_DISMINUCION",
   "DISMINUCION",
   "ASUNTO_RECURRENTE",
@@ -45,6 +47,65 @@ export const alertaInformePendiente = (
   periodo: etiquetaPeriodo,
   detalle: {},
 });
+
+/** Congregación Ciudad activa sin obrero asignado: nadie puede entregar su informe. */
+export const alertaSinObrero = (unidad: UnidadRef, etiquetaPeriodo: string): AlertaDTO => ({
+  id: `${claveUnidad(unidad)}-SIN_OBRERO`,
+  tipo: "SIN_OBRERO",
+  nivel: "ATENCION",
+  unidad,
+  indicador: null,
+  etiquetaIndicador: null,
+  mensaje: `${capitalizar(nombreUnidad(unidad))} no tiene obrero asignado, por lo que nadie puede entregar su informe de ${etiquetaPeriodo}.`,
+  periodo: etiquetaPeriodo,
+  detalle: {},
+});
+
+const capitalizar = (texto: string) => texto.charAt(0).toUpperCase() + texto.slice(1);
+
+/**
+ * Secciones que se espera que todo informe trimestral traiga con al menos un registro.
+ * No se incluyen las que pueden quedar vacías sin que falte nada (asuntos pendientes,
+ * situaciones de visita, actividad económica).
+ */
+export const SECCIONES_ESPERADAS: { etiqueta: string; sinRegistros: (ag: AgregadoMetricas) => boolean }[] = [
+  { etiqueta: "Actividades eclesiásticas", sinRegistros: (ag) => ag.secciones.act <= 0 },
+  { etiqueta: "Aspecto espiritual", sinRegistros: (ag) => !((ag.valores["esp.total"] ?? 0) > 0) },
+  { etiqueta: "Visitas", sinRegistros: (ag) => ag.secciones.vis <= 0 },
+  { etiqueta: "Logros", sinRegistros: (ag) => !((ag.valores["logros"] ?? 0) > 0) },
+  { etiqueta: "Metas", sinRegistros: (ag) => !((ag.valores["metas"] ?? 0) > 0) },
+];
+
+/**
+ * Informe ya cerrado con secciones esperadas sin ningún registro. No califica: una sección
+ * puede estar vacía porque no hubo novedades, y el mensaje lo dice.
+ * @param cerrado agregado de los informes CERRADOS de la unidad en el periodo.
+ */
+export const alertaSeccionesSinRegistros = (
+  unidad: UnidadRef,
+  cerrado: AgregadoMetricas,
+  etiquetaPeriodo: string,
+): AlertaDTO | null => {
+  if (cerrado.informes <= 0) return null;
+  const secciones = SECCIONES_ESPERADAS.filter((s) => s.sinRegistros(cerrado)).map((s) => s.etiqueta);
+  if (!secciones.length) return null;
+
+  const lista = secciones.join(", ");
+  return {
+    id: `${claveUnidad(unidad)}-SECCIONES_SIN_REGISTROS`,
+    tipo: "SECCIONES_SIN_REGISTROS",
+    nivel: "ATENCION",
+    unidad,
+    indicador: null,
+    etiquetaIndicador: null,
+    mensaje:
+      secciones.length === 1
+        ? `El informe de ${etiquetaPeriodo} de ${nombreUnidad(unidad)} se cerró sin registros en la sección ${lista}. Si no hubo novedades en ella, no requiere acción.`
+        : `El informe de ${etiquetaPeriodo} de ${nombreUnidad(unidad)} se cerró sin registros en las secciones: ${lista}. Si no hubo novedades en ellas, no requiere acción.`,
+    periodo: etiquetaPeriodo,
+    detalle: { secciones },
+  };
+};
 
 /** Alertas por variaciones significativas entre el periodo seleccionado y el de comparación. */
 export const alertasVariacion = (
