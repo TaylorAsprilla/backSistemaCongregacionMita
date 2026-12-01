@@ -739,6 +739,37 @@ test("alertas de supervisión al obrero: tope por congregación, primero los pun
   assert.equal(sinResponsables.creadas.length, 0);
 });
 
+test("alertas sin comparación: sin obrero solo a administración; secciones sin registros también al obrero", async () => {
+  const sinObrero = alerta({
+    id: "CONGREGACION-9-SIN_OBRERO",
+    tipo: "SIN_OBRERO",
+    unidad: { tipo: "CONGREGACION", id: 9, nombre: "Cali" },
+    mensaje: "La congregación ciudad Cali no tiene obrero asignado, por lo que nadie puede entregar su informe de Q3 2026.",
+  });
+  const secciones = alerta({
+    id: "CONGREGACION-3-SECCIONES_SIN_REGISTROS",
+    tipo: "SECCIONES_SIN_REGISTROS",
+    mensaje: "El informe de Q3 2026 de la congregación ciudad Bogotá se cerró sin registros en las secciones: Visitas, Metas. Si no hubo novedades en ellas, no requiere acción.",
+  });
+  const { eventos, creadas } = crearEmisores({
+    administradores: [1],
+    responsablesPorCongregacion: { 3: [5] },
+    alertas: [sinObrero, secciones],
+  });
+  await eventos.generarAlertasSupervision(new Date("2026-11-18T10:00:00Z"));
+
+  const admin = creadas.filter((c) => c.usuarioId === 1);
+  assert.deepEqual(admin.map((c) => c.titulo).sort(), [
+    "Congregación sin obrero asignado",
+    "Informe cerrado con secciones sin registros",
+  ]);
+
+  const obrero = creadas.filter((c) => c.usuarioId === 5);
+  assert.equal(obrero.length, 1, "una congregación sin obrero no tiene a quién avisar");
+  assert.equal(obrero[0].tipo, "SUPERVISION_CIUDAD_SECCIONES_SIN_REGISTROS");
+  assert.match(obrero[0].mensaje, /no requiere acción.$/, "no repite la recomendación genérica");
+});
+
 test("solicitud aprobada/rechazada: informa a la persona que la hizo", async () => {
   const { eventos, creadas } = crearEmisores();
   const ahora = new Date("2026-11-18T10:05:30Z");

@@ -253,6 +253,8 @@ const resumenUnidades = (nombres: string[]) => {
 // ------------------------------------------------------ Alertas de supervisión
 
 const TITULOS_SUPERVISION: Record<string, string> = {
+  SIN_OBRERO: "Congregación sin obrero asignado",
+  SECCIONES_SIN_REGISTROS: "Informe cerrado con secciones sin registros",
   DISMINUCION: "Variación a la baja en un indicador",
   INCREMENTO: "Variación al alza en un indicador",
   TENDENCIA_DISMINUCION: "Tendencia a la baja en un indicador",
@@ -336,6 +338,8 @@ const notificacionesParaAdministradores = async (
   return [...notificaciones, ...excedente];
 };
 
+const ALERTAS_CON_INDICACION_PROPIA: string[] = ["SECCIONES_SIN_REGISTROS"];
+
 const inicioDeTrimestre = ({ anio, trimestre }: PeriodoCerrado) =>
   `${anio}-${String((trimestre - 1) * 3 + 1).padStart(2, "0")}-01`;
 
@@ -379,9 +383,11 @@ const notificacionesParaResponsables = async (
 
     for (const alerta of ordenadas) {
       const atencion = alerta.nivel === "ATENCION";
-      const mensaje = atencion
-        ? `${alerta.mensaje} Le recomendamos revisarlo en el panel de informes de su congregación.`
-        : alerta.mensaje;
+      // Las alertas que ya traen su propia indicación no repiten la recomendación.
+      const mensaje =
+        atencion && !ALERTAS_CON_INDICACION_PROPIA.includes(alerta.tipo)
+          ? `${alerta.mensaje} Le recomendamos revisarlo en el panel de informes de su congregación.`
+          : alerta.mensaje;
       for (const usuarioId of usuarios) {
         notificaciones.push({
           usuarioId,

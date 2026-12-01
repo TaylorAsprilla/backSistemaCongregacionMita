@@ -209,6 +209,8 @@ Las alertas del dashboard (`/alertas` y `resumen.alertas`) solo incluyen **Congr
 | Tipo                    | Nivel        | Regla                                                                 |
 | ----------------------- | ------------ | --------------------------------------------------------------------- |
 | `INFORME_PENDIENTE`     | Atención     | Unidad con obrero y sin informe en el periodo                         |
+| `SIN_OBRERO`            | Atención     | Congregación Ciudad activa sin obrero asignado                        |
+| `SECCIONES_SIN_REGISTROS` | Atención   | Informe cerrado de un trimestre terminado sin registros en alguna sección esperada |
 | `DISMINUCION`           | Atención     | Indicador alertable con disminución significativa                      |
 | `INCREMENTO`            | Informativa  | Indicador alertable con incremento significativo                       |
 | `TENDENCIA_DISMINUCION` | Atención     | 3 variaciones consecutivas a la baja en el histórico                   |
@@ -218,6 +220,13 @@ Las alertas del dashboard (`/alertas` y `resumen.alertas`) solo incluyen **Congr
 Un trimestre sin información interrumpe la racha de una tendencia. Las alertas de
 variación y tendencia solo usan informes cerrados de trimestres terminados y cubiertos.
 No se generan alertas de pendientes para periodos anteriores a la cobertura.
+
+`SIN_OBRERO` y `SECCIONES_SIN_REGISTROS` no comparan periodos, así que existen desde el primer
+trimestre cubierto. Las secciones esperadas son Actividades eclesiásticas, Aspecto espiritual,
+Visitas, Logros y Metas (`SECCIONES_ESPERADAS` en `alertas.ts`); asuntos pendientes, situaciones
+de visita y actividad económica pueden quedar vacías sin generar alerta. El mensaje aclara que
+una sección vacía puede deberse a que no hubo novedades. Como el estado de entrega, ninguna de
+las dos se calcula si el periodo tiene informes sin ámbito.
 
 ### Actividad económica
 

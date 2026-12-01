@@ -23,6 +23,8 @@ import {
 } from "../types/dashboardSupervision.dto";
 import {
   alertaInformePendiente,
+  alertaSeccionesSinRegistros,
+  alertaSinObrero,
   alertasAsuntosRecurrentes,
   alertasTendencia,
   alertasVariacion,
@@ -383,6 +385,21 @@ const calcularAlertasUnidad = (ds: Dataset, unidad: Unidad): AlertaDTO[] => {
 
   if (estadoUnidad(ds, unidad) === "PENDIENTE" && !ds.contexto.integridad.informesSinAmbitoPeriodo) {
     alertas.push(alertaInformePendiente(unidad.ref, etiqueta));
+  }
+
+  // Alertas que no dependen de comparar periodos. Igual que el estado de entrega, no se
+  // calculan si el periodo tiene informes antiguos sin congregación asignada: no se puede
+  // saber a qué unidad pertenecen.
+  if (!ds.contexto.integridad.informesSinAmbitoPeriodo) {
+    if (estadoUnidad(ds, unidad) === "SIN_OBRERO") {
+      alertas.push(alertaSinObrero(unidad.ref, etiqueta));
+    }
+    const seccionesSinRegistros = alertaSeccionesSinRegistros(
+      unidad.ref,
+      agregadoCerrado(ds, unidad, ds.periodo),
+      etiqueta,
+    );
+    if (seccionesSinRegistros) alertas.push(seccionesSinRegistros);
   }
 
   if (ds.contexto.coberturaTemporal.comparable) alertas.push(
