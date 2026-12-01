@@ -1,6 +1,7 @@
 import { DataTypes, Model, Sequelize } from "sequelize";
 import config from "../config/config";
 import { informeAuditContext } from "../helpers/informeAuditContext";
+import { instalarProteccionCredenciales } from "../helpers/sinCredenciales";
 require("dotenv").config();
 
 const environment = config[process.env.NODE_ENV || "development"];
@@ -17,19 +18,44 @@ const sectionNames: Record<string, string> = {
   Visita: "visitas",
 };
 
-const esSeccionConAuditoria = (instance: Model) =>
-  Boolean(sectionNames[(instance.constructor as typeof Model).name]);
-
-const iniciarTransaccionAuditoria = async (
-  instance: Model,
+/**
+ * Ejecuta `accion` dentro de una transacción GESTIONADA si quien llama no pasó una: Sequelize la
+ * confirma al terminar y la revierte si algo falla, así que nunca queda abierta.
+ *
+ * Antes los hooks abrían la transacción en `before*` y solo la cerraban en `after*`. Si la
+ * escritura fallaba (dato demasiado largo, clave foránea, bloqueo) o el `update` no tenía cambios,
+ * `after*` no se ejecutaba y la conexión quedaba retenida hasta reiniciar el proceso.
+ */
+export const enTransaccionPropia = async <T>(
+  sequelize: Pick<Sequelize, "transaction">,
   options: any,
-) => {
-  if (!esSeccionConAuditoria(instance) || options.transaction) return;
-  if (!instance.sequelize) {
-    throw new Error("No hay conexión para guardar auditoría del informe.");
-  }
-  options.transaction = await instance.sequelize.transaction();
-  options.__transaccionAuditoriaPropia = true;
+  accion: (opciones: any) => Promise<T>,
+): Promise<T> => {
+  if (options?.transaction) return accion(options);
+  return sequelize.transaction((transaction) => accion({ ...(options ?? {}), transaction }));
+};
+
+/**
+ * En los modelos de sección del informe, toda escritura (crear, actualizar, eliminar y crear en
+ * lote) va en una transacción, y los hooks `after*` guardan la auditoría en esa misma
+ * transacción: el dato y su auditoría se guardan juntos o no se guarda ninguno.
+ */
+export const protegerModeloDeSeccion = (modelo: any) => {
+  if (modelo.__escrituraConTransaccion) return;
+  modelo.__escrituraConTransaccion = true;
+
+  const save = modelo.prototype.save;
+  modelo.prototype.save = function (this: any, opciones?: any) {
+    return enTransaccionPropia(this.sequelize, opciones, (o) => save.call(this, o));
+  };
+  const destroy = modelo.prototype.destroy;
+  modelo.prototype.destroy = function (this: any, opciones?: any) {
+    return enTransaccionPropia(this.sequelize, opciones, (o) => destroy.call(this, o));
+  };
+  const bulkCreate = modelo.bulkCreate;
+  modelo.bulkCreate = function (this: any, registros: unknown[], opciones?: any) {
+    return enTransaccionPropia(this.sequelize, opciones, (o) => bulkCreate.call(this, registros, o));
+  };
 };
 
 const guardarAuditoriaEscrituraInforme = async (
@@ -73,9 +99,10 @@ const guardarAuditoriaEscrituraInforme = async (
           ]),
         )
       : instance.get({ plain: true });
-  try {
-    await auditModel.create(
-      {
+  // Se escribe en la transacción de la escritura (siempre presente en los modelos de sección):
+  // si la auditoría falla, la escritura también se revierte. Aquí no se confirma ni se revierte nada.
+  await auditModel.create(
+    {
       informe_id: informeId,
       seccion,
       registro_id: Number(instance.getDataValue("id")) || null,
@@ -83,21 +110,9 @@ const guardarAuditoriaEscrituraInforme = async (
       usuario_id: informeAuditContext.getStore() ?? null,
       cambios,
       fecha: new Date(),
-      },
-      options.transaction ? { transaction: options.transaction } : undefined,
-    );
-    if (
-      options.__transaccionAuditoriaPropia &&
-      options.__transaccionAuditoriaFinal !== false
-    ) {
-      await options.transaction.commit();
-    }
-  } catch (error) {
-    if (options.__transaccionAuditoriaPropia) {
-      await options.transaction.rollback();
-    }
-    throw error;
-  }
+    },
+    options.transaction ? { transaction: options.transaction } : undefined,
+  );
 };
 
 const db = new Sequelize(
@@ -116,18 +131,6 @@ const db = new Sequelize(
     },
     define: {
       hooks: {
-        beforeCreate: iniciarTransaccionAuditoria,
-        beforeUpdate: iniciarTransaccionAuditoria,
-        beforeDestroy: iniciarTransaccionAuditoria,
-        beforeBulkCreate: async (instances: Model[], options: any) => {
-          if (!instances.some(esSeccionConAuditoria) || options.transaction) return;
-          const sequelize = instances[0].sequelize;
-          if (!sequelize) {
-            throw new Error("No hay conexión para guardar auditoría del informe.");
-          }
-          options.transaction = await sequelize.transaction();
-          options.__transaccionAuditoriaPropia = true;
-        },
         afterCreate: (instance: Model, options: any) =>
           guardarAuditoriaEscrituraInforme(instance, "CREAR", options),
         afterUpdate: (instance: Model, options: any) =>
@@ -135,17 +138,21 @@ const db = new Sequelize(
         afterDestroy: (instance: Model, options: any) =>
           guardarAuditoriaEscrituraInforme(instance, "ELIMINAR", options),
         afterBulkCreate: async (instances: Model[], options: any) => {
-          for (const [index, instance] of instances.entries()) {
-            options.__transaccionAuditoriaFinal = index === instances.length - 1;
+          for (const instance of instances) {
             await guardarAuditoriaEscrituraInforme(instance, "CREAR", options);
-          }
-          if (!instances.length && options.__transaccionAuditoriaPropia) {
-            await options.transaction.commit();
           }
         },
       },
     },
   }
 );
+
+// Los modelos de sección se protegen al definirse (los modelos importan `db` después de esto).
+db.addHook("afterDefine", (modelo: any) => {
+  if (sectionNames[modelo.name]) protegerModeloDeSeccion(modelo);
+});
+
+// Ninguna respuesta de la API incluye la contraseña ni el token de restablecimiento.
+instalarProteccionCredenciales();
 
 export default db;

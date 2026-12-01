@@ -6,15 +6,15 @@ Este directorio contiene los scripts SQL para migraciones de la base de datos.
 
 ### Opción 1: MySQL CLI (Recomendado)
 
-```bash
-# Para desarrollo (usando las credenciales del .env)
-mysql -u root -ptaylor89 sistemaCMI_dev < migrations/001-add-categoria-profesion.sql
+# Use el usuario, el host y la base de cada entorno (variables DB_*_DEV, DB_*_QA y DB_*_PROD del
+# .env). Con -p sin valor, mysql pide la contraseña: así no queda en el historial ni en el repositorio.
+mysql -u <usuario_dev> -p <base_dev> < migrations/NNN-nombre.sql
 
 # Para QA
-mysql -u u434635530_userQA -pz~Xbi4ebzK2 u434635530_informesQA < migrations/001-add-categoria-profesion.sql
+mysql -u <usuario_qa> -p -h <host_qa> <base_qa> < migrations/NNN-nombre.sql
 
-# Para producción
-mysql -u adminCMI -pD7E494M*kZdp -h databaserdscmi.cwpcio4h7dru.us-east-2.rds.amazonaws.com sistemaCMI < migrations/001-add-categoria-profesion.sql
+# Para producción (haga antes una copia de seguridad o un snapshot de RDS)
+mysql -u <usuario_prod> -p -h <host_prod> <base_prod> < migrations/NNN-nombre.sql
 ```
 
 ### Opción 2: phpMyAdmin (XAMPP)
@@ -39,7 +39,7 @@ mysql -u adminCMI -pD7E494M*kZdp -h databaserdscmi.cwpcio4h7dru.us-east-2.rds.am
 cd c:/xampp/htdocs/congregacion/puertoRico/backSistemaCongregacionMita
 
 # Ejecuta el script SQL
-mysql -u root -ptaylor89 sistemaCMI_dev < migrations/001-add-categoria-profesion.sql
+mysql -u <usuario_dev> -p <base_dev> < migrations/NNN-nombre.sql
 ```
 
 ## Migraciones Disponibles

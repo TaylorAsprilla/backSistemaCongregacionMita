@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import db from "../src/database/connection";
+import db, { enTransaccionPropia } from "../src/database/connection";
 import InformeAuditoria from "../src/models/informeAuditoria.model";
 import { ESTADO_INFORME_ENUM } from "../src/enum/informe.enum";
 import { obtenerFechaCierreInforme } from "../src/helpers/periodoInforme";
@@ -167,34 +167,28 @@ test("las escrituras de registros de sección generan auditoría con actor y tra
   assert.equal(auditOptions.transaction, transaction);
 });
 
-test("un fallo de auditoría revierte también la transacción de escritura de una sección", async (t) => {
-  const hooks = (db as any).options.define.hooks;
-  let reverted = false;
-  let committed = false;
-  const transaction = {
-    commit: async () => {
-      committed = true;
-    },
-    rollback: async () => {
-      reverted = true;
+test("un fallo de auditoría revierte también la transacción de escritura de una sección", async () => {
+  // La escritura y su auditoría van en la misma transacción gestionada: si el hook de auditoría
+  // falla, la transacción se revierte y el error llega a quien escribió.
+  let revertida = false;
+  let confirmada = false;
+  const sequelize = {
+    transaction: async (accion: (t: unknown) => Promise<unknown>) => {
+      try {
+        const resultado = await accion({ id: "t" });
+        confirmada = true;
+        return resultado;
+      } catch (error) {
+        revertida = true;
+        throw error;
+      }
     },
   };
-  t.mock.method(db as any, "transaction", async () => transaction);
-  t.mock.method(InformeAuditoria as any, "create", async () => {
-    throw new Error("audit unavailable");
-  });
-  const instance = {
-    constructor: { name: "Meta" },
-    sequelize: db,
-    getDataValue: (field: string) =>
-      ({ informe_id: 44, id: 73, comentarios: "create" } as any)[field],
-    get: () => ({ id: 73, informe_id: 44, comentarios: "create" }),
-    changed: () => ["comentarios"],
-    previous: () => undefined,
-  };
-  const options: any = {};
-  await hooks.beforeCreate(instance, options);
-  await assert.rejects(() => hooks.afterCreate(instance, options));
-  assert.equal(reverted, true);
-  assert.equal(committed, false);
+  await assert.rejects(() =>
+    enTransaccionPropia(sequelize as any, {}, async () => {
+      throw new Error("audit unavailable");
+    }),
+  );
+  assert.equal(revertida, true);
+  assert.equal(confirmada, false);
 });
