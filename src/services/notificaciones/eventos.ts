@@ -14,6 +14,7 @@ import {
   obtenerAprobadoresDeSolicitante,
   obtenerObrerosPais,
   obtenerResponsablesCongregacion,
+  obtenerResponsablesPorCongregacion,
   unicos,
 } from "./destinatarios";
 
@@ -260,9 +261,11 @@ const TITULOS_SUPERVISION: Record<string, string> = {
 };
 
 /**
- * Convierte las alertas del Dashboard de Supervisión del último trimestre cerrado en notificaciones
- * administrativas. Reutiliza el motor y los umbrales del dashboard (`DASHBOARD_SUPERVISION_CONFIG.umbrales`);
- * son datos de seguimiento, sin calificaciones ni rankings. Solo para quienes pueden ver el dashboard.
+ * Convierte las alertas del Dashboard de Supervisión del último trimestre cerrado en notificaciones.
+ * Reutiliza el motor y los umbrales del dashboard (`DASHBOARD_SUPERVISION_CONFIG.umbrales`);
+ * son datos de seguimiento, sin calificaciones ni rankings.
+ *  - Administración (quien puede ver el dashboard): todas las alertas.
+ *  - Responsables de cada Congregación Ciudad: solo las de su propia congregación.
  */
 export const generarAlertasSupervision = seguro("alertas de supervisión", async (ahora: Date = new Date()) => {
   const activo = periodoDeFecha(obtenerPeriodoInformeActivo(ahora));
@@ -277,14 +280,44 @@ export const generarAlertasSupervision = seguro("alertas de supervisión", async
   const resultado = await obtenerAlertas(filtros);
   if (resultado.contexto.coberturaTemporal.sinCobertura) return 0;
 
-  const alertas = resultado.alertas
-    .filter((a) => !NOTIFICACIONES_CONFIG.supervision.tiposExcluidos.includes(a.tipo))
-    .slice(0, NOTIFICACIONES_CONFIG.supervision.maximoPorEjecucion);
-  if (!alertas.length) return 0;
+  return crearNotificaciones([
+    ...(await notificacionesParaAdministradores(resultado, anterior)),
+    ...(await notificacionesParaResponsables(resultado.alertas, anterior)),
+  ]);
+});
+
+type PeriodoCerrado = { anio: number; trimestre: number };
+type AlertaSupervision = Awaited<ReturnType<typeof obtenerAlertas>>["alertas"][number];
+
+/** Administración: una notificación por alerta, con enlace al tablero del periodo. */
+const notificacionesParaAdministradores = async (
+  resultado: Awaited<ReturnType<typeof obtenerAlertas>>,
+  anterior: PeriodoCerrado,
+): Promise<NuevaNotificacion[]> => {
+  const todas = resultado.alertas.filter(
+    (a) => !NOTIFICACIONES_CONFIG.supervision.tiposExcluidos.includes(a.tipo),
+  );
+  const alertas = todas.slice(0, NOTIFICACIONES_CONFIG.supervision.maximoPorEjecucion);
+  if (!alertas.length) return [];
 
   const comparacion = resultado.contexto.periodoComparacion.etiqueta;
   const url = `/sistema/dashboard-supervision?anio=${anterior.anio}&trimestre=${anterior.trimestre}`;
   const administradores = await obtenerAdministradores();
+
+  // Si hay más alertas que el tope, se avisa una vez: el resto se consulta en el tablero.
+  const excedente: NuevaNotificacion[] =
+    todas.length > alertas.length
+      ? administradores.map((usuarioId) => ({
+          usuarioId,
+          tipo: "SUPERVISION_RESUMEN",
+          categoria: "ADMINISTRATIVA" as const,
+          titulo: "Más alertas de supervisión en el tablero",
+          mensaje: `El ${nombrePeriodo(inicioDeTrimestre(anterior))} tiene ${todas.length} alertas de supervisión. Recibió las primeras ${alertas.length} como notificación; consulte el tablero para verlas todas.`,
+          entidadTipo: "INFORME",
+          urlDestino: url,
+          claveEvento: `SUPERVISION_RESUMEN:${clavePeriodo(anterior)}`,
+        }))
+      : [];
 
   const notificaciones: NuevaNotificacion[] = administradores.flatMap((usuarioId) =>
     alertas.map((alerta) => ({
@@ -300,8 +333,74 @@ export const generarAlertasSupervision = seguro("alertas de supervisión", async
       claveEvento: `SUPERVISION:${alerta.id}:${alerta.periodo}:${comparacion}`,
     })),
   );
-  return crearNotificaciones(notificaciones);
-});
+  return [...notificaciones, ...excedente];
+};
+
+const inicioDeTrimestre = ({ anio, trimestre }: PeriodoCerrado) =>
+  `${anio}-${String((trimestre - 1) * 3 + 1).padStart(2, "0")}-01`;
+
+/** Clave estable del periodo ("2026-T3"); no depende de etiquetas ni de idioma. */
+const clavePeriodo = ({ anio, trimestre }: PeriodoCerrado) => `${anio}-T${trimestre}`;
+
+/**
+ * Responsables de cada Congregación Ciudad: reciben las alertas de SU congregación, tanto los
+ * puntos de atención como los aspectos favorables. Cada alerta compara a la congregación solo
+ * consigo misma en periodos anteriores; no hay calificaciones ni comparación con otras.
+ * No usan la categoría ADMINISTRATIVA, que solo ve quien tiene acceso al tablero general.
+ */
+const notificacionesParaResponsables = async (
+  alertas: AlertaSupervision[],
+  anterior: PeriodoCerrado,
+): Promise<NuevaNotificacion[]> => {
+  const config = NOTIFICACIONES_CONFIG.supervision;
+  if (!config.notificarResponsables) return [];
+
+  const porCongregacion = new Map<number, AlertaSupervision[]>();
+  for (const alerta of alertas) {
+    if (alerta.unidad.tipo !== "CONGREGACION") continue;
+    const id = Number(alerta.unidad.id);
+    porCongregacion.set(id, [...(porCongregacion.get(id) ?? []), alerta]);
+  }
+  if (!porCongregacion.size) return [];
+
+  const responsables = await obtenerResponsablesPorCongregacion([...porCongregacion.keys()]);
+  const url = `/sistema/dashboard-informes-obrero?anio=${anterior.anio}&trimestre=${anterior.trimestre}`;
+  const periodo = clavePeriodo(anterior);
+  const notificaciones: NuevaNotificacion[] = [];
+
+  for (const [congregacionId, lista] of porCongregacion) {
+    const usuarios = responsables.get(congregacionId) ?? [];
+    if (!usuarios.length) continue;
+
+    // Primero los puntos de atención; el tope evita saturar la campana de un obrero.
+    const ordenadas = [...lista]
+      .sort((a, b) => Number(b.nivel === "ATENCION") - Number(a.nivel === "ATENCION"))
+      .slice(0, config.maximoPorCongregacion);
+
+    for (const alerta of ordenadas) {
+      const atencion = alerta.nivel === "ATENCION";
+      const mensaje = atencion
+        ? `${alerta.mensaje} Le recomendamos revisarlo en el panel de informes de su congregación.`
+        : alerta.mensaje;
+      for (const usuarioId of usuarios) {
+        notificaciones.push({
+          usuarioId,
+          tipo: `SUPERVISION_CIUDAD_${alerta.tipo}`,
+          categoria: "INFORMATIVA",
+          titulo: atencion
+            ? "Punto de atención en su congregación"
+            : "Aspecto favorable en su congregación",
+          mensaje: mensaje.slice(0, 500),
+          entidadTipo: "CONGREGACION",
+          entidadId: congregacionId,
+          urlDestino: url,
+          claveEvento: `SUPERVISION_CIUDAD:${alerta.id}:${periodo}`,
+        });
+      }
+    }
+  }
+  return notificaciones;
+};
 
 // ----------------------------------------------------------------- Solicitudes
 
