@@ -330,7 +330,8 @@ export const notificarSolicitudNueva = seguro("solicitud nueva", async (solicitu
       mensaje: `${nombreCompleto(solicitante)} solicitó acceso a CMAR LIVE y está pendiente de su revisión.`,
       entidadTipo: "SOLICITUD_MULTIMEDIA",
       entidadId: solicitudId,
-      urlDestino: "/sistema/solicitudes-multimedia",
+      // Pantalla del aprobador (sus pendientes), no el listado global de administración.
+      urlDestino: "/sistema/solicitudes-multimedia-pendientes",
       claveEvento: `SOLICITUD_NUEVA:${solicitudId}`,
     },
   );

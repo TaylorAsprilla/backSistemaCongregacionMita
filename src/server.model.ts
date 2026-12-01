@@ -66,6 +66,8 @@ import db from "./database/connection";
 import config from "./config/config";
 import { errorHandler, notFoundHandler } from "./middlewares/error-handler";
 import { moderateRateLimiter } from "./middlewares/rate-limiter";
+import "./crons/cleanExpiredSessions";
+import { leerTrustProxy } from "./helpers/trustProxy";
 
 require("./database/associations");
 
@@ -144,7 +146,11 @@ class Server {
     this.app = express();
 
     // Habilitar trust proxy para manejar direcciones IP detrás de un proxy
-    this.app.set("trust proxy", true);
+    // Con `true` Express acepta cualquier X-Forwarded-For y el cliente puede falsear su IP
+    // (y con ella el límite de intentos). TRUST_PROXY permite fijar el número real de
+    // proxies delante de la app (p. ej. 2 = balanceador + nginx de la instancia).
+    // Sin la variable se conserva el comportamiento anterior.
+    this.app.set("trust proxy", leerTrustProxy(process.env.TRUST_PROXY));
     this.port = process.env.PORT || "4000";
 
     // Métodos Iniciales

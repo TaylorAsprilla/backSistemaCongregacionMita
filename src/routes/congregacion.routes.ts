@@ -19,7 +19,12 @@ import validarJWT from "../middlewares/validar-jwt";
 import validarApiKey from "../middlewares/validar-apikey";
 // import { rateLimitByIp, rateLimitPresets } from "../middlewares/rate-limit";
 
+import { exigirPermisosParaEscritura, GRUPO } from "../services/autorizacion/permisos";
+
 const router = Router();
+
+// Lectura para cualquier sesión válida; crear, editar o eliminar exige permiso.
+router.use(exigirPermisosParaEscritura(GRUPO.JERARQUIA));
 
 // =======================================================================
 //                  ENDPOINTS REST API (con autenticación API Key)

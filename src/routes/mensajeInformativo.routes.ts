@@ -17,7 +17,12 @@ import validarCampos from "../middlewares/validar-campos";
 import validarJWT from "../middlewares/validar-jwt";
 import { TIPO_MENSAJE_INFORMATIVO_ENUM } from "../enum/mensajeInformativo.enum";
 
+import { exigirPermisosParaEscritura, GRUPO } from "../services/autorizacion/permisos";
+
 const router = Router();
+
+// Lectura para cualquier sesión válida; crear, editar o eliminar exige permiso.
+router.use(exigirPermisosParaEscritura(GRUPO.MENSAJES_INFORMATIVOS));
 
 const validarVigencia = check("publicar_hasta").custom((value, { req }) => {
   if (

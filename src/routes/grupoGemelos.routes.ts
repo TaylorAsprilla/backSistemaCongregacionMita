@@ -8,7 +8,13 @@ import {
   CrearGrupoConUsuarios,
 } from "../controllers/grupoGemelos.controller";
 
+import validarJWT from "../middlewares/validar-jwt";
+import { exigirPermisos, GRUPO } from "../services/autorizacion/permisos";
+
 const router = Router();
+
+// Todo el módulo exige sesión y el permiso del menú "Grupo de gemelos".
+router.use(validarJWT, exigirPermisos(GRUPO.GRUPO_GEMELOS));
 
 // Crear un nuevo grupo de gemelos
 router.post("/crear-grupo-usuarios", CrearGrupoConUsuarios);

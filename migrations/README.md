@@ -44,6 +44,63 @@ mysql -u root -ptaylor89 sistemaCMI_dev < migrations/001-add-categoria-profesion
 
 ## Migraciones Disponibles
 
+### 019-cron-envio.sql
+
+Crea la tabla `cron_envio`, donde los crons de correo (`notifyExpiration` y
+`notifyPendingRequests`) reservan cada aviso antes de enviarlo. La clave única
+`tarea + referencia + marca` evita repetir un aviso si la tarea vuelve a ejecutarse
+(reinicio, varias instancias, reloj desfasado). No modifica tablas existentes y es
+idempotente (`CREATE TABLE IF NOT EXISTS`).
+
+**Orden de despliegue:** se recomienda aplicarla antes del backend, pero el código
+tolera su ausencia: sin la tabla, los crons registran un aviso en el log y envían
+como antes, sin control de duplicados.
+
+**Verificación:**
+
+```sql
+SHOW CREATE TABLE cron_envio;
+```
+
+**Rollback:**
+
+```sql
+DROP TABLE cron_envio;
+```
+
+### 018-actividad-economica-importe-decimal.sql
+
+Amplía `actividadEconomica.cantidadRecaudada` a `DECIMAL(14,2)`. El modelo la
+declaraba como `DECIMAL` sin precisión, que en MySQL equivale a `DECIMAL(10,0)` y
+redondea los centavos al guardar.
+
+**Orden de despliegue:** aplicar **antes** de desplegar el backend que declara
+`DECIMAL(14,2)` en el modelo.
+
+- Ampliar la escala **no recupera** los decimales ya redondeados: los importes
+  guardados hasta ahora quedan como enteros (`150` pasa a `150.00`).
+- El script está protegido: solo modifica la columna si es `DECIMAL`, aún no admite
+  centavos y no tiene `DEFAULT`; conserva `NULL` / `NOT NULL` tal como esté. En otro
+  caso no cambia nada y muestra un mensaje `018 NO APLICADA`: hay que revisar la
+  columna y aplicar el `ALTER` a mano (el archivo trae el ejemplo).
+- Cambiar la precisión reconstruye la tabla; aplicarla con copia de seguridad previa.
+
+**Verificación (antes y después; anotar el resultado previo para el rollback):**
+
+```sql
+SHOW COLUMNS FROM actividadEconomica LIKE 'cantidadRecaudada';
+SELECT COUNT(*), SUM(cantidadRecaudada) FROM actividadEconomica;
+```
+
+Después debe mostrar `decimal(14,2)` con el mismo `Null` y `Default`, y el mismo total.
+
+**Rollback** (redondea de forma definitiva los centavos guardados desde la migración;
+usar el `Null` y `Default` anotados antes de aplicarla):
+
+```sql
+ALTER TABLE actividadEconomica MODIFY COLUMN cantidadRecaudada DECIMAL(10,0) NULL;
+```
+
 ### 014-acceso-qr-cuidadora.sql
 
 Agrega la respuesta opcional `esCuidadora` a la auditoría de accesos QR. Ejecutar

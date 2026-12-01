@@ -20,17 +20,23 @@ import {
 import validarCampos from "../middlewares/validar-campos";
 import validarJWT from "../middlewares/validar-jwt";
 import validarAdministracionQr from "../middlewares/validar-administracion-qr";
+import {
+  exigirPermisos,
+  exigirSesionDeUsuario,
+  GRUPO,
+  PERMISO,
+} from "../services/autorizacion/permisos";
 
 const router = Router();
 
 // ==========================================
 // RUTAS GET - Consultas
 // ==========================================
-router.get("/", validarJWT, getUsuarios);
-router.get("/todos", validarJWT, getTodosLosUsuarios);
+router.get("/", validarJWT, exigirPermisos(GRUPO.CENSO_GLOBAL), getUsuarios);
+router.get("/todos", validarJWT, exigirPermisos(PERMISO.ADMINISTRADOR), getTodosLosUsuarios);
 
 // Ruta para obtener usuarios con TODA la información completa y todas las relaciones
-router.get("/completo", validarJWT, getUsuariosCompleto);
+router.get("/completo", validarJWT, exigirPermisos(GRUPO.GESTION_FELIGRESES), getUsuariosCompleto);
 
 // Búsqueda por número de documento o número Mita (query params)
 router.get(
@@ -58,17 +64,28 @@ router.get(
 
 router.get("/buscarnumeromita", validarJWT, validarAdministracionQr, buscarPorNumeroMita);
 
-router.get("/:id/responsabilidades-obrero", validarJWT, getResponsabilidadesObrero);
-router.get("/:id", validarJWT, getUsuario);
+router.get(
+  "/:id/responsabilidades-obrero",
+  validarJWT,
+  exigirPermisos(GRUPO.GESTION_PERMISOS),
+  getResponsabilidadesObrero,
+);
+router.get("/:id", validarJWT, exigirSesionDeUsuario, getUsuario);
 
 // ==========================================
 // RUTAS POST - Creación y búsquedas complejas
 // ==========================================
-router.post("/buscar-numeros-mitas", validarJWT, buscarNumerosMitas);
+router.post(
+  "/buscar-numeros-mitas",
+  validarJWT,
+  exigirPermisos(GRUPO.GRUPO_GEMELOS),
+  buscarNumerosMitas,
+);
 
 router.post(
   "/",
   validarJWT,
+  exigirPermisos(GRUPO.GESTION_FELIGRESES),
   [
     check("primerNombre", "El primer nombre es obligatorio").not().isEmpty(),
     check("primerApellido", "El primer apellido es obligatorio")
@@ -116,15 +133,21 @@ router.post(
 // ==========================================
 // RUTAS PUT - Actualizaciones
 // ==========================================
-router.put("/transcender/:id", validarJWT, transcendioUsuario);
-router.put("/transferir/:id", validarJWT, transferirUsuario);
-router.put("/activar/:id", validarJWT, activarUsuario);
-router.put("/actualizarpermisos/:id", validarJWT, actualizarPermisos);
-router.put("/:id", validarJWT, [], actualizarUsuario);
+router.put("/transcender/:id", validarJWT, exigirPermisos(GRUPO.GESTION_FELIGRESES), transcendioUsuario);
+router.put("/transferir/:id", validarJWT, exigirPermisos(GRUPO.GESTION_FELIGRESES), transferirUsuario);
+router.put("/activar/:id", validarJWT, exigirPermisos(GRUPO.GESTION_FELIGRESES), activarUsuario);
+router.put(
+  "/actualizarpermisos/:id",
+  validarJWT,
+  exigirPermisos(GRUPO.GESTION_PERMISOS),
+  actualizarPermisos,
+);
+// El propio usuario edita su perfil; el resto necesita al feligrés dentro de su ámbito.
+router.put("/:id", validarJWT, exigirSesionDeUsuario, actualizarUsuario);
 
 // ==========================================
 // RUTAS DELETE - Eliminación
 // ==========================================
-router.delete("/:id", validarJWT, eliminarUsuario);
+router.delete("/:id", validarJWT, exigirPermisos(GRUPO.GESTION_FELIGRESES), eliminarUsuario);
 
 export default router;

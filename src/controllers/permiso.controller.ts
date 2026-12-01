@@ -2,6 +2,13 @@ import { Request, Response } from "express";
 import db from "../database/connection";
 import { CustomRequest } from "../middlewares/validar-jwt";
 import Permiso from "../models/permiso.model";
+import { QueryTypes } from "sequelize";
+import {
+  GRUPO,
+  obtenerContextoAutorizacion,
+  responderSinPermiso,
+  tieneAlgunPermiso,
+} from "../services/autorizacion/permisos";
 
 export const getPermisos = async (req: Request, res: Response) => {
   try {
@@ -173,14 +180,29 @@ export const activarPermiso = async (req: CustomRequest, res: Response) => {
   }
 };
 
-export const getPermisoUsuario = async (req: Request, res: Response) => {
-  const { id } = req.params;
+export const getPermisoUsuario = async (req: CustomRequest, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 0) {
+    return res.status(400).json({ ok: false, msg: "El id del usuario no es válido." });
+  }
+
   try {
-    const [permisos, metadata] = await db.query(
-      `SELECT up.usuario_id, up.permiso_id, p.permiso, p.estado 
-        FROM usuarioPermiso up 
-        INNER JOIN permiso p ON up.permiso_id  = p.id  
-        WHERE up.usuario_id  = ${id}`
+    // Los permisos propios, o los de otra persona solo con permiso de gestión.
+    const contexto = await obtenerContextoAutorizacion(req);
+    if (!contexto.esUsuario) {
+      // Sesión QR o de congregación: no es un usuario y no tiene permisos.
+      return res.json({ ok: true, permisos: [], id: req.params.id });
+    }
+    if (id !== contexto.usuarioId && !tieneAlgunPermiso(contexto, GRUPO.GESTION_PERMISOS)) {
+      return responderSinPermiso(res);
+    }
+
+    const permisos = await db.query(
+      `SELECT up.usuario_id, up.permiso_id, p.permiso, p.estado
+        FROM usuarioPermiso up
+        INNER JOIN permiso p ON up.permiso_id = p.id
+        WHERE up.usuario_id = :id`,
+      { replacements: { id }, type: QueryTypes.SELECT },
     );
 
     res.json({

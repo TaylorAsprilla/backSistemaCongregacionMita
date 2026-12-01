@@ -13,6 +13,12 @@ import enviarEmail from "../helpers/email";
 import config from "../config/config";
 import { SOLICITUD_MULTIMEDIA_ENUM } from "../enum/solicitudMultimendia.enum";
 import { ROLES_ID } from "../enum/roles.enum";
+import { conBloqueo } from "./bloqueo";
+import { liberarEnvio, reservarEnvio, semanaIso } from "./marcaEnvio";
+
+const TAREA_PENDIENTES_SEMANAL = "solicitudes-pendientes-semanal";
+const BLOQUEO_PENDIENTES = "cron-notify-pending-requests-cmar-live";
+const ZONA_HORARIA_UTC = "UTC";
 
 const environment = config[process.env.NODE_ENV || "development"];
 const imagenEmail = environment.imagenEmail;
@@ -163,8 +169,12 @@ const generarListaSolicitudes = (solicitudes: any[]) => {
 };
 
 // Función principal para enviar notificaciones a aprobadores
-const notificarAprobadoresMultimedia = async () => {
+const notificarAprobadoresMultimedia = async (ahora: Date = new Date()) => {
   console.log("🔍 Iniciando notificación semanal a aprobadores multimedia...");
+
+  // Un resumen por aprobador y semana ISO: la marca en `cron_envio` evita repetirlo
+  // si la tarea se ejecuta de nuevo (reinicio, otra instancia, reloj desfasado).
+  const semana = semanaIso(ahora);
 
   const aprobadores = await Usuario.findAll({
     attributes: [
@@ -190,7 +200,7 @@ const notificarAprobadoresMultimedia = async () => {
 
   console.log(`Encontrados ${aprobadores.length} aprobadores multimedia`);
 
-  const fechaReporte = new Date().toLocaleDateString("es-ES", {
+  const fechaReporte = ahora.toLocaleDateString("es-ES", {
     weekday: "long",
     year: "numeric",
     month: "long",
@@ -233,6 +243,14 @@ const notificarAprobadoresMultimedia = async () => {
 
       // Enviar email solo si hay solicitudes pendientes
       if (solicitudesPendientes.length > 0) {
+        const referencia = `aprobador:${aprobador.getDataValue("id")}`;
+        if (!(await reservarEnvio(TAREA_PENDIENTES_SEMANAL, referencia, semana))) {
+          console.log(
+            `ℹ️ Resumen semanal ${semana} ya enviado a ${nombreAprobador} (${email}); se omite.`,
+          );
+          continue;
+        }
+
         const emailPersonalizado = renderTemplate(
           emailTemplateSolicitudesPendientes,
           {
@@ -246,13 +264,19 @@ const notificarAprobadoresMultimedia = async () => {
           },
         );
 
-        await enviarEmail(
-          email,
-          `Solicitudes Multimedia Pendientes - ${nombreCongregacion}`,
-          emailPersonalizado,
-          undefined,
-          true,
-        );
+        try {
+          await enviarEmail(
+            email,
+            `Solicitudes Multimedia Pendientes - ${nombreCongregacion}`,
+            emailPersonalizado,
+            undefined,
+            true,
+          );
+        } catch (error) {
+          // El envío falló: se retira la marca para que otra ejecución pueda reintentarlo.
+          await liberarEnvio(TAREA_PENDIENTES_SEMANAL, referencia, semana);
+          throw error;
+        }
 
         console.log(
           `✅ Email enviado a ${nombreAprobador} (${email}) - ${tipoCongregacion}: ${nombreCongregacion} (${solicitudesPendientes.length} solicitudes)`,
@@ -277,24 +301,34 @@ const notificarAprobadoresMultimedia = async () => {
   console.log("Proceso de notificación semanal completado exitosamente");
 };
 
+/** Ejecuta la notificación semanal si ninguna otra instancia la está ejecutando. */
+const ejecutarNotificacionSemanal = () =>
+  conBloqueo(BLOQUEO_PENDIENTES, () => notificarAprobadoresMultimedia());
+
 // Cargar plantilla al inicio
 loadEmailTemplate();
 
 const nodeEnv = process.env.NODE_ENV || "development";
 
 if (nodeEnv === "production") {
-  // Programar cron job para ejecutarse todos los lunes a las 9:00 AM
+  // Programar cron job para ejecutarse todos los lunes a las 9:00 AM (UTC)
   // 0 9 * * 1 = minuto 0, hora 9, cualquier día del mes, cualquier mes, lunes (1)
-  cron.schedule("0 9 * * 1", async () => {
-    console.log(
-      "Ejecutando notificación semanal de solicitudes multimedia pendientes...",
-    );
-    try {
-      await notificarAprobadoresMultimedia();
-    } catch (error) {
-      console.error("Error en notificación semanal a aprobadores:", error);
-    }
-  });
+  // Zona horaria explícita. Antes no se indicaba y se usaba la del servidor; se fija UTC
+  // (la de los demás crons y la habitual en Elastic Beanstalk) para no mover la hora efectiva.
+  cron.schedule(
+    "0 9 * * 1",
+    async () => {
+      console.log(
+        "Ejecutando notificación semanal de solicitudes multimedia pendientes...",
+      );
+      try {
+        await ejecutarNotificacionSemanal();
+      } catch (error) {
+        console.error("Error en notificación semanal a aprobadores:", error);
+      }
+    },
+    { timezone: ZONA_HORARIA_UTC },
+  );
 
   // Para pruebas, descomenta la siguiente línea (ejecuta cada minuto):
   // cron.schedule("* * * * *", async () => {
@@ -303,7 +337,7 @@ if (nodeEnv === "production") {
   // });
 
   console.info(
-    "Cron job de notificación semanal configurado para ejecutarse todos los lunes a las 9:00 AM",
+    "Cron job de notificación semanal configurado para ejecutarse todos los lunes a las 9:00 AM UTC",
   );
 } else {
   console.info(
@@ -311,4 +345,4 @@ if (nodeEnv === "production") {
   );
 }
 
-export { notificarAprobadoresMultimedia };
+export { notificarAprobadoresMultimedia, ejecutarNotificacionSemanal };

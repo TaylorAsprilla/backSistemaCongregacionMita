@@ -23,6 +23,12 @@ import {
   bloquearInformeCerradoEnEdicion,
 } from "../middlewares/bloquear-informe-cerrado";
 
+import {
+  autorizarEscrituraDeRegistro,
+  autorizarEscrituraEnInforme,
+  autorizarLecturaDeRegistro,
+} from "../middlewares/autorizar-seccion-informe";
+
 const router = Router();
 
 router.get(
@@ -33,7 +39,7 @@ router.get(
 );
 router.get("/informe/:informeId", validarJWT, getDiezmosPorInforme);
 router.get("/", validarJWT, bloquearLecturaGlobalInforme, getDiezmos);
-router.get("/:id", validarJWT, bloquearLecturaGlobalInforme, getUnDiezmo);
+router.get("/:id", validarJWT, autorizarLecturaDeRegistro(Diezmos), getUnDiezmo);
 router.post(
   "/",
   [
@@ -59,10 +65,11 @@ router.post(
     validarCampos,
     validarJWT,
   ],
+  autorizarEscrituraEnInforme(),
   bloquearInformeCerradoEnCreacion(),
   crearDiezmo,
 );
-router.put("/:id", validarJWT, bloquearInformeCerradoEnEdicion(Diezmos), actualizarDiezmo);
-router.delete("/:id", validarJWT, bloquearInformeCerradoEnEdicion(Diezmos), eliminarDiezmo);
+router.put("/:id", validarJWT, autorizarEscrituraDeRegistro(Diezmos), bloquearInformeCerradoEnEdicion(Diezmos), actualizarDiezmo);
+router.delete("/:id", validarJWT, autorizarEscrituraDeRegistro(Diezmos), bloquearInformeCerradoEnEdicion(Diezmos), eliminarDiezmo);
 
 export default router;

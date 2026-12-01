@@ -27,6 +27,11 @@ import generarPassword from "../helpers/generarPassword";
 import { datosAprobacionMultimedia } from "../helpers/aprobacionMultimedia";
 import { errorSolicitudEnfermedad } from "../helpers/solicitudEnfermedad";
 import { notificarSolicitudNueva, notificarSolicitudResuelta } from "../services/notificaciones/eventos";
+import { consultarUnidadesACargo, obtenerAmbitoCenso } from "../services/autorizacion/ambito";
+import {
+  esAdministracionMultimedia,
+  puedeVerDatosDeAuditoriaMultimedia,
+} from "../services/autorizacion/multimedia";
 
 const environment = config[process.env.NODE_ENV || "development"];
 const imagenEmail = environment.imagenEmail;
@@ -51,7 +56,7 @@ const emailTemplateAccesoCmarLive = fs.readFileSync(
   "utf8",
 );
 
-export const getSolicitudesMultimedia = async (req: Request, res: Response) => {
+export const getSolicitudesMultimedia = async (req: CustomRequest, res: Response) => {
   try {
     const solicitudDeAccesos = await Usuario.findAll({
       attributes: [
@@ -223,10 +228,15 @@ export const getSolicitudesMultimedia = async (req: Request, res: Response) => {
 
     const numeroDeSolicitudes = solicitudDeAccesos.length;
 
+    // Quién aprobó solo se entrega al permiso exacto ADMINISTRADOR.
+    const verAuditoria = await puedeVerDatosDeAuditoriaMultimedia(req);
+
     res.json({
       ok: true,
       numeroDeSolicitudes,
-      solicitudDeAccesos,
+      solicitudDeAccesos: verAuditoria
+        ? solicitudDeAccesos
+        : sinDatosDelAprobador(solicitudDeAccesos),
     });
   } catch (error) {
     console.error("Error al obtener las solicitudes multimedia:", error);
@@ -237,27 +247,71 @@ export const getSolicitudesMultimedia = async (req: Request, res: Response) => {
   }
 };
 
+/** Quita credenciales de cualquier usuario anidado en una respuesta. */
+const sinCredenciales = <T>(valor: T): T => {
+  if (Array.isArray(valor)) return valor.map(sinCredenciales) as unknown as T;
+  if (valor && typeof valor === "object" && !(valor instanceof Date)) {
+    const copia: Record<string, unknown> = {};
+    for (const [clave, contenido] of Object.entries(valor as Record<string, unknown>)) {
+      if (clave === "password" || clave === "resetToken") continue;
+      copia[clave] = sinCredenciales(contenido);
+    }
+    return copia as T;
+  }
+  return valor;
+};
+
+/**
+ * Quita la identidad de quien aprobó. Solo el permiso exacto ADMINISTRADOR la recibe,
+ * igual que en la exportación completa de auditoría.
+ */
+const sinDatosDelAprobador = (usuarios: { toJSON: () => any }[]) =>
+  usuarios.map((usuario) => {
+    const datos = usuario.toJSON();
+    for (const solicitud of datos.solicitudes ?? []) {
+      delete solicitud.usuarioQueAprobo;
+      delete solicitud.usuarioQueAprobo_id;
+    }
+    return datos;
+  });
+
 export const getUnaSolicitudMultimedia = async (
-  req: Request,
+  req: CustomRequest,
   res: Response,
 ) => {
   const { id } = req.params;
 
-  const solicitudDeAcceso = await SolicitudMultimedia.findByPk(id, {
-    include: [
-      {
-        all: true,
-        required: false,
-      },
-    ],
-  });
+  try {
+    const solicitudDeAcceso = await SolicitudMultimedia.findByPk(id, {
+      include: [
+        {
+          all: true,
+          required: false,
+        },
+      ],
+    });
 
-  if (solicitudDeAcceso) {
-    res.json({
+    if (!solicitudDeAcceso) {
+      return res.status(404).json({
+        ok: false,
+        msg: `No existe una solicitud con el id ${id}`,
+      });
+    }
+
+    const datos = sinCredenciales(solicitudDeAcceso.toJSON() as Record<string, unknown>);
+    if (!(await puedeVerDatosDeAuditoriaMultimedia(req))) {
+      delete datos.usuarioQueAprobo;
+      delete datos.usuarioQueAprobo_id;
+    }
+
+    return res.json({
       ok: true,
-      solicitudDeAcceso,
+      solicitudDeAcceso: datos,
       id,
     });
+  } catch (error) {
+    console.error("Error al obtener la solicitud multimedia:", (error as Error)?.message);
+    return res.status(500).json({ ok: false, msg: "Hable con el administrador" });
   }
 };
 
@@ -310,77 +364,38 @@ export const obtenerSolicitudPorUsuario = async (
 };
 
 export const obtenerUsuariosConSolicitudesPorCongregacion = async (
-  req: Request,
+  req: CustomRequest,
   res: Response,
 ) => {
-  const usuario_id = req.query.usuario_id
-    ? parseInt(req.query.usuario_id as string)
-    : null;
-
-  if (!usuario_id || isNaN(usuario_id)) {
-    return res.status(400).json({
-      ok: false,
-      msg: "Debe proporcionar un usuario_id válido.",
-    });
-  }
-
   try {
-    // ✅ Ejecutar las 3 consultas en paralelo
-    const [congregacionPais, congregacionCiudad, congregacionCampo] =
-      await Promise.all([
-        Pais.findOne({
-          where: {
-            estado: true,
-            [Op.or]: [
-              { idObreroEncargado: usuario_id },
-              { idAdministrador: usuario_id },
-            ],
-          },
-          attributes: ["id"],
-        }),
-        Congregacion.findOne({
-          where: {
-            estado: true,
-            [Op.or]: [
-              { idObreroEncargado: usuario_id },
-              { idObreroEncargadoDos: usuario_id },
-            ],
-          },
-          attributes: ["id"],
-        }),
-        Campo.findOne({
-          where: {
-            estado: true,
-            [Op.or]: [
-              { idObreroEncargado: usuario_id },
-              { idObreroEncargadoDos: usuario_id },
-            ],
-          },
-          attributes: ["id"],
-        }),
-      ]);
+    // Las unidades a cargo salen de la sesión. Solo la administración de multimedia puede
+    // consultar las de otro aprobador con `?usuario_id=`.
+    const ambito = await obtenerAmbitoCenso(req);
+    const solicitado = parseInt(req.query.usuario_id as string);
+    const obreroId =
+      (await esAdministracionMultimedia(req)) && Number.isInteger(solicitado) && solicitado > 0
+        ? solicitado
+        : ambito.usuarioId;
 
-    const pais_id = congregacionPais?.getDataValue("id");
-    const congregacion_id = congregacionCiudad?.getDataValue("id");
-    const campo_id = congregacionCampo?.getDataValue("id");
+    // Todas las unidades a cargo, no solo una por nivel.
+    const unidades = await consultarUnidadesACargo(obreroId);
 
-    if (!pais_id && !congregacion_id && !campo_id) {
+    if (!unidades.paises.length && !unidades.congregaciones.length && !unidades.campos.length) {
       return res.status(404).json({
         ok: false,
-        msg: `El usuario con id ${usuario_id} no tiene ningún país, congregación ni campo asignado.`,
+        msg: `El usuario con id ${obreroId} no tiene ningún país, congregación ni campo asignado.`,
       });
     }
 
-    // ✅ Construir whereCondition incluyendo todas las condiciones disponibles
     const orConditions: object[] = [];
-    if (pais_id)
-      orConditions.push({ "$usuarioCongregacion.pais_id$": pais_id });
-    if (congregacion_id)
+    if (unidades.paises.length)
+      orConditions.push({ "$usuarioCongregacion.pais_id$": { [Op.in]: unidades.paises } });
+    if (unidades.congregaciones.length)
       orConditions.push({
-        "$usuarioCongregacion.congregacion_id$": congregacion_id,
+        "$usuarioCongregacion.congregacion_id$": { [Op.in]: unidades.congregaciones },
       });
-    if (campo_id)
-      orConditions.push({ "$usuarioCongregacion.campo_id$": campo_id });
+    if (unidades.campos.length)
+      orConditions.push({ "$usuarioCongregacion.campo_id$": { [Op.in]: unidades.campos } });
 
     const whereCondition: any =
       orConditions.length > 1 ? { [Op.or]: orConditions } : orConditions[0];
@@ -556,10 +571,12 @@ export const obtenerUsuariosConSolicitudesPorCongregacion = async (
       where: whereCondition,
     });
 
+    const verAuditoria = await puedeVerDatosDeAuditoriaMultimedia(req);
+
     return res.status(200).json({
       ok: true,
       total: usuarios.length,
-      usuarios,
+      usuarios: verAuditoria ? usuarios : sinDatosDelAprobador(usuarios),
     });
   } catch (error) {
     console.error(
@@ -724,13 +741,11 @@ export const crearSolicitudMultimedia = async (req: Request, res: Response) => {
 };
 
 export const actualizarSolicitudMultimedia = async (
-  req: Request,
+  req: CustomRequest,
   res: Response,
 ) => {
   const { id } = req.params;
   const { body } = req;
-
-  console.log("ID de la solicitud a actualizar:", body);
 
   const transaction = await db.transaction();
 
@@ -804,6 +819,14 @@ export const actualizarSolicitudMultimedia = async (
     // Las fechas de auditoria se generan en el servidor, nunca desde el cliente.
     delete body.fechaAprobacion;
     delete body.duracionAprobadaDias;
+    // Tampoco se aceptan del cliente el solicitante, quien registró ni quien aprobó.
+    delete body.id;
+    delete body.usuario_id;
+    delete body.usuarioQueRegistra_id;
+    delete body.usuarioQueAprobo_id;
+    if (nuevaAprobacion) {
+      body.usuarioQueAprobo_id = req.id;
+    }
     if (
       tiempoAprobacionNuevo != null &&
       (tiempoAprobacionCambio || nuevaAprobacion) &&

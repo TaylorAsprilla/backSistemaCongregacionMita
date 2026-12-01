@@ -16,9 +16,21 @@ import {
   obtenerSolicitudPorUsuario,
 } from "../controllers/solicitudMultimedia.controller";
 
+import { exigirPermisos, GRUPO } from "../services/autorizacion/permisos";
+import {
+  exigirAmbitoSobreSolicitante,
+  exigirAmbitoSobreSolicitud,
+} from "../services/autorizacion/multimedia";
+
 const router = Router();
 
-router.get("/usuario", validarJWT, obtenerSolicitudPorUsuario);
+// ¿Tiene ya una solicitud este feligrés? Cada uno consulta la suya; la de otro, dentro del ámbito.
+router.get(
+  "/usuario",
+  validarJWT,
+  exigirAmbitoSobreSolicitante((req) => req.query.usuario_id, { permiteASiMismo: true }),
+  obtenerSolicitudPorUsuario,
+);
 
 router.post(
   "/",
@@ -33,6 +45,8 @@ router.post(
       .isEmpty(),
     validarCampos,
     validarJWT,
+    exigirPermisos(GRUPO.APROBACION_MULTIMEDIA),
+    exigirAmbitoSobreSolicitud((req) => req.body?.solicitud_id),
   ],
   crearAccesoMultimedia
 );
@@ -50,10 +64,17 @@ router.post(
       .isEmpty(),
     validarCampos,
     validarJWT,
+    exigirPermisos(GRUPO.JERARQUIA, GRUPO.ADMIN_MULTIMEDIA),
   ],
   crearAccesoCongregacionMultimedia
 );
 
-router.delete("/usuario", validarJWT, eliminarSolicitudMultimediaDeUnUsuario); // Eliminar una solicitud específica
+router.delete(
+  "/usuario",
+  validarJWT,
+  exigirPermisos(GRUPO.APROBACION_MULTIMEDIA, GRUPO.REGISTRO_SOLICITUD),
+  exigirAmbitoSobreSolicitante((req) => req.query.usuario_id),
+  eliminarSolicitudMultimediaDeUnUsuario,
+); // Eliminar una solicitud específica
 
 export default router;

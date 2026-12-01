@@ -21,6 +21,7 @@ import {
 
 import validarCampos from "../middlewares/validar-campos";
 import validarJWT from "../middlewares/validar-jwt";
+import { exigirPermisos, PERMISO } from "../services/autorizacion/permisos";
 
 const router = Router();
 
@@ -29,7 +30,19 @@ router.get("/mios", validarJWT, getMisInformes);
 router.get("/responsabilidades", validarJWT, getMisResponsabilidades);
 router.get("/verificar-abierto", validarJWT, verificarInformeAbierto);
 router.get("/resumen", validarJWT, getResumenInforme);
-router.get("/trimestre-pais", validarJWT, getInformesPorTrimestreYPais);
+// Informes de un país: los roles del menú "Ver informes del país". El Obrero País queda
+// limitado a su país dentro del controlador.
+router.get(
+  "/trimestre-pais",
+  validarJWT,
+  exigirPermisos(
+    PERMISO.ADMINISTRADOR,
+    PERMISO.SUPERVISOR,
+    PERMISO.SUPERVISOR_LOCAL,
+    PERMISO.OBRERO_PAIS,
+  ),
+  getInformesPorTrimestreYPais,
+);
 router.get("/:id/auditoria", validarJWT, getAuditoriaInforme);
 router.get("/:id", validarJWT, getInforme);
 router.post(

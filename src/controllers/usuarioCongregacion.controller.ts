@@ -8,10 +8,23 @@ import Campo from "../models/campo.model";
 import EstadoCivil from "../models/estadoCivil.model";
 import UsuarioCongregacion from "../models/usuarioCongregacion.model";
 import { ESTADO_USUARIO_ENUM } from "../enum/usuario.enum";
+import { CustomRequest } from "../middlewares/validar-jwt";
+import { obtenerAmbitoCenso, unidadEnAmbito } from "../services/autorizacion/ambito";
 
-export const getUsuariosPorPais = async (req: Request, res: Response) => {
+/**
+ * Obrero cuyo censo se consulta. Sale de la sesión; solo quien tiene ámbito global puede
+ * pedir el de otro obrero con `?idUsuario=`.
+ */
+const resolverObreroConsultado = async (req: CustomRequest): Promise<number | null> => {
+  const ambito = await obtenerAmbitoCenso(req);
+  if (!ambito.global) return ambito.usuarioId || null;
+  const solicitado = Number(req.query.idUsuario);
+  return Number.isInteger(solicitado) && solicitado > 0 ? solicitado : ambito.usuarioId || null;
+};
+
+export const getUsuariosPorPais = async (req: CustomRequest, res: Response) => {
   try {
-    const idUsuario = req.query.idUsuario ? Number(req.query.idUsuario) : null;
+    const idUsuario = await resolverObreroConsultado(req);
 
     if (!idUsuario || isNaN(idUsuario)) {
       return res.status(400).json({
@@ -132,11 +145,11 @@ export const getUsuariosPorPais = async (req: Request, res: Response) => {
 };
 
 export const getUsuariosPorCongregacion = async (
-  req: Request,
+  req: CustomRequest,
   res: Response,
 ) => {
   try {
-    const idUsuario = req.query.idUsuario ? Number(req.query.idUsuario) : null;
+    const idUsuario = await resolverObreroConsultado(req);
 
     // Validar si se proporcionó un ID válido
     if (!idUsuario || isNaN(idUsuario)) {
@@ -295,15 +308,24 @@ export const getUsuariosPorCongregacion = async (
   }
 };
 
-export const getUsuariosPorCampo = async (req: Request, res: Response) => {
+export const getUsuariosPorCampo = async (req: CustomRequest, res: Response) => {
   try {
-    const desde = Number(req.query.desde) || 0;
     const idCampo = Number(req.query.idCampo);
 
     if (!idCampo || isNaN(idCampo)) {
       return res.status(400).json({
         ok: false,
         msg: "El ID del campo no es válido.",
+      });
+    }
+
+    // El campo debe estar a cargo de quien consulta (o colgar de una unidad a su cargo).
+    const ambito = await obtenerAmbitoCenso(req);
+    if (!(await unidadEnAmbito(ambito, { campo_id: idCampo }))) {
+      return res.status(403).json({
+        ok: false,
+        code: "FUERA_DE_AMBITO",
+        msg: "No tiene permisos sobre este campo.",
       });
     }
 
@@ -336,7 +358,7 @@ export const getUsuariosPorCampo = async (req: Request, res: Response) => {
       ),
       db.query(
         `
-        SELECT COUNT(*) OVER() as total FROM usuario u 
+        SELECT COUNT(DISTINCT u.id) AS total FROM usuario u 
         INNER JOIN usuarioCongregacion uc ON u.id = uc.usuario_id
         WHERE uc.campo_id = :idCampo;
       `,

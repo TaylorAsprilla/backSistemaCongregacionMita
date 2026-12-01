@@ -165,7 +165,6 @@ export const crearAsuntoPendiente = async (req: Request, res: Response) => {
   try {
     const { informe_id } = req.body;
 
-    console.log("Datos recibidos para crear asunto pendiente:", req.body);
 
     // Verificar que existe el informe
     const informe = await Informe.findByPk(informe_id);

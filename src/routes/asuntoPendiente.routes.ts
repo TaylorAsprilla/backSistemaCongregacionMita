@@ -26,10 +26,16 @@ import {
   bloquearInformeCerradoEnEdicion,
 } from "../middlewares/bloquear-informe-cerrado";
 
+import {
+  autorizarEscrituraDeRegistro,
+  autorizarEscrituraEnInforme,
+  autorizarLecturaDeRegistro,
+} from "../middlewares/autorizar-seccion-informe";
+
 const router = Router();
 
 router.get("/", validarJWT, bloquearLecturaGlobalInforme, getAsuntosPendientes);
-router.get("/:id", validarJWT, bloquearLecturaGlobalInforme, getAsuntoPendiente);
+router.get("/:id", validarJWT, autorizarLecturaDeRegistro(AsuntoPendiente), getAsuntoPendiente);
 
 // Rutas para seguimiento de asuntos pendientes
 router.get(
@@ -58,6 +64,7 @@ router.post(
     validarCampos,
     validarJWT,
   ],
+  autorizarEscrituraEnInforme(),
   bloquearInformeCerradoEnCreacion(),
   crearAsuntoPendiente,
 );
@@ -76,6 +83,7 @@ router.post(
     validarCampos,
     validarJWT,
   ],
+  autorizarEscrituraEnInforme("nuevo_informe_id"),
   bloquearInformeCerradoEnCreacion("nuevo_informe_id"),
   copiarAsuntoANuevoInforme,
 );
@@ -89,14 +97,14 @@ router.put(
     validarCampos,
     validarJWT,
   ],
-  bloquearInformeCerradoEnEdicion(AsuntoPendiente),
+  autorizarEscrituraDeRegistro(AsuntoPendiente), bloquearInformeCerradoEnEdicion(AsuntoPendiente),
   actualizarAsuntoPendiente,
 );
 
 router.delete(
   "/:id",
   validarJWT,
-  bloquearInformeCerradoEnEdicion(AsuntoPendiente),
+  autorizarEscrituraDeRegistro(AsuntoPendiente), bloquearInformeCerradoEnEdicion(AsuntoPendiente),
   eliminarAsuntoPendiente,
 );
 

@@ -30,6 +30,7 @@ import { notificarInformeCerrado, notificarInformeCreado } from "../services/not
 import {
   esResponsableActualDelInforme,
   obtenerInformeAutorizado,
+  obtenerInformeEditable,
 } from "../helpers/informe-autorizado";
 import {
   AmbitoInforme,
@@ -40,6 +41,11 @@ import {
 import { cerrarInformeTransaccional } from "../services/cerrarInforme";
 import { obtenerAuditoriaAutorizada } from "../helpers/informeAuditoria";
 import { informeVencido } from "../middlewares/bloquear-informe-cerrado";
+import {
+  obtenerContextoAutorizacion,
+  PERMISO,
+  tieneAlgunPermiso,
+} from "../services/autorizacion/permisos";
 
 type AuthenticatedRequest = Request & { id?: number };
 
@@ -204,9 +210,15 @@ export const getInformes = async (req: Request, res: Response) => {
     if (usuarioIds?.length === 0) {
       return res.json({ ok: true, informes: [], msg: "No hay informes en el país asignado." });
     }
+    // Sin país a cargo, solo ADMINISTRADOR ve todos los informes; el resto ve los suyos.
+    const esAdministrador = tieneAlgunPermiso(await obtenerContextoAutorizacion(req), [
+      PERMISO.ADMINISTRADOR,
+    ]);
+    const filtroUsuarios =
+      usuarioIds !== undefined ? usuarioIds : esAdministrador ? undefined : [Number(usuarioId)];
     const informes = await Informe.findAll({
-      ...(usuarioIds !== undefined
-        ? { where: { usuario_id: { [Op.in]: usuarioIds } } }
+      ...(filtroUsuarios !== undefined
+        ? { where: { usuario_id: { [Op.in]: filtroUsuarios } } }
         : {}),
       order: [["createdAt", "DESC"]],
     });
@@ -835,11 +847,12 @@ export const eliminarInforme = async (req: Request, res: Response) => {
         });
       }
 
-      const usuarioId = (req as AuthenticatedRequest).id;
-      const contexto = usuarioId ? await obtenerContextoObreroPais(usuarioId) : null;
-      if (contexto && Number(informe.getDataValue("usuario_id")) !== usuarioId) {
+      // Solo quien puede editar el informe (su autor, un responsable vigente de la
+      // congregación o ADMINISTRADOR) puede eliminarlo.
+      if (!(await obtenerInformeEditable(req, String(id)))) {
         return res.status(403).json({
           ok: false,
+          code: "FUERA_DE_AMBITO",
           msg: "Los informes de otras congregaciones son de solo lectura.",
         });
       }
@@ -877,11 +890,12 @@ export const verificarInformeAbierto = async (req: Request, res: Response) => {
       });
     }
 
+    // Cada obrero consulta su propio informe abierto; solo ADMINISTRADOR el de otro.
     const usuarioAutenticado = (req as AuthenticatedRequest).id;
-    const contexto = usuarioAutenticado
-      ? await obtenerContextoObreroPais(usuarioAutenticado)
-      : null;
-    if (contexto && Number(usuario_id) !== usuarioAutenticado) {
+    const esAdministrador = tieneAlgunPermiso(await obtenerContextoAutorizacion(req), [
+      PERMISO.ADMINISTRADOR,
+    ]);
+    if (!esAdministrador && Number(usuario_id) !== Number(usuarioAutenticado)) {
       return res.status(403).json({
         ok: false,
         msg: "No tiene permiso para consultar informes de otros obreros.",
