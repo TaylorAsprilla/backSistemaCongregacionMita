@@ -1,4 +1,4 @@
-import { ModoComparacion } from "../services/dashboardSupervision/periodos";
+import { Agrupacion, ModoComparacion } from "../services/dashboardSupervision/periodos";
 import { Variacion } from "../services/dashboardSupervision/variacion";
 import {
   CategoriaActividad,
@@ -54,6 +54,8 @@ export interface FiltrosDashboard {
   congregacion_id: number | null;
   campo_id: number | null;
   comparacion: ModoComparacion;
+  /** TRIMESTRE (por defecto), SEMESTRE o ANIO. `leerFiltros` siempre lo informa. */
+  agrupacion?: Agrupacion;
 }
 
 export interface PeriodoDTO {
@@ -67,10 +69,25 @@ export interface PeriodoDTO {
   fechaInicio: string;
 }
 
+/**
+ * Periodo del contexto (`contexto.periodo` / `contexto.periodoComparacion`). Amplía `PeriodoDTO`
+ * con la agrupación. En SEMESTRE y ANIO, `trimestre` es el primer trimestre del periodo,
+ * `etiqueta` es "S2 2026" o "2026" y `nombre` "segundo semestre de 2026" o "año 2026".
+ */
+export interface PeriodoContextoDTO extends PeriodoDTO {
+  agrupacion: Agrupacion;
+  /** Semestre (1-2), solo en SEMESTRE. */
+  semestre?: number;
+  /** Último día del periodo (inclusive), "2026-12-31". */
+  fechaFin: string;
+  /** Trimestres que componen el periodo, p. ej. [3, 4]. */
+  trimestres: number[];
+}
+
 export interface ContextoDashboard {
   filtros: FiltrosDashboard;
-  periodo: PeriodoDTO;
-  periodoComparacion: PeriodoDTO;
+  periodo: PeriodoContextoDTO;
+  periodoComparacion: PeriodoContextoDTO;
   descripcionComparacion: string;
   generadoEn: string;
   integridad: {
@@ -83,6 +100,8 @@ export interface ContextoDashboard {
     sinCobertura: boolean;
     enCurso: boolean;
     comparable: boolean;
+    /** El periodo (agrupado) empieza antes del inicio de cobertura: no es comparable. */
+    coberturaParcial: boolean;
     mensaje: string;
   };
 }
@@ -129,6 +148,19 @@ export interface CoberturaDTO {
   informesPeriodo: number;
   /** Unidades con informe en ambos periodos (base de las variaciones). */
   unidadesComparadas: number;
+  /**
+   * Informes esperados: Congregaciones Ciudad con obrero × trimestres de entrega del periodo.
+   * En TRIMESTRE es igual a `conObrero`. Es el denominador de los porcentajes.
+   */
+  informesEsperados: number;
+  /** Trimestres del periodo que cuentan para la entrega (en TRIMESTRE, siempre 1). */
+  trimestresEntrega: number;
+  /** Entregados cerrados por un usuario (`usuario_cierre_id` no NULL, con `fecha_cierre`). */
+  entregadosManualmente: number;
+  /** Entregados cerrados por el sistema (`usuario_cierre_id` NULL y `fecha_cierre` no NULL). */
+  cerradosAutomaticamente: number;
+  /** Entregados sin `fecha_cierre` (cerrados antes de la migración 006): no se sabe cómo se cerraron. */
+  cerradosSinDato: number;
 }
 
 export interface AsistenciaServicioDTO {
@@ -178,6 +210,8 @@ export interface EntregaPaisDTO {
   sinObrero: number;
   /** % de ciudades con informe (entregado o en elaboración) sobre las ciudades con obrero asignado. */
   porcentajeConInforme: number | null;
+  /** Ciudades con obrero × trimestres de entrega (en TRIMESTRE, ciudades con obrero). */
+  informesEsperados: number;
 }
 
 export interface VariacionServicioDTO {
@@ -205,6 +239,28 @@ export interface TendenciasDTO {
   informesPorPeriodo: PuntoSerieDTO[];
   series: SerieDTO[];
   seriesMensuales: SerieDTO[];
+  /** Entrega de informes por trimestre del histórico (Congregaciones Ciudad con obrero). */
+  entregaPorPeriodo: EntregaPeriodoDTO[];
+}
+
+/**
+ * Entrega de un trimestre del histórico. Los conteos son `null` si el trimestre está fuera de la
+ * cobertura, aún no ha comenzado o tiene informes sin ámbito (no se puede afirmar nada).
+ */
+export interface EntregaPeriodoDTO {
+  /** Clave del trimestre, "2026-Q3". */
+  periodo: string;
+  /** "Q3 2026" */
+  etiqueta: string;
+  anio: number;
+  trimestre: number;
+  esperadas: number | null;
+  entregados: number | null;
+  enElaboracion: number | null;
+  pendientes: number | null;
+  entregadosManualmente: number | null;
+  cerradosAutomaticamente: number | null;
+  cerradosSinDato: number | null;
 }
 
 export type TipoAlerta =
@@ -310,6 +366,13 @@ export interface FiltrosDisponiblesDTO {
   anios: number[];
   trimestres: { valor: number; etiqueta: string }[];
   comparaciones: { valor: ModoComparacion; etiqueta: string }[];
+  /** Agrupaciones disponibles y las comparaciones que admite cada una (la primera es la de defecto). */
+  agrupaciones: {
+    valor: Agrupacion;
+    etiqueta: string;
+    comparaciones: { valor: ModoComparacion; etiqueta: string }[];
+  }[];
+  semestres: { valor: number; etiqueta: string; trimestres: number[] }[];
   paises: OpcionFiltroDTO[];
   congregaciones: OpcionFiltroDTO[];
   campos: OpcionFiltroDTO[];
@@ -320,6 +383,8 @@ export interface FiltrosDisponiblesDTO {
     trimestresAsuntoRecurrente: number;
     trimestresHistorico: number;
   };
+  /** Solo en `/api/supervision-pais`: países del Obrero País (orden alfabético). */
+  paisesAsignados?: { id: number; nombre: string }[];
 }
 
 /* ------------------------------------------------------------------ */

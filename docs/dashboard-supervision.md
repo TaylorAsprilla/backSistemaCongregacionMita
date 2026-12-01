@@ -41,10 +41,87 @@ menú sólo se muestra a administradores.
   Aunque el registro comenzó en septiembre, se ingresaron las actividades de julio a
   septiembre: Q3 2026 es el primer trimestre completo, no un trimestre parcial.
 - `contexto.coberturaTemporal` informa el inicio, si el periodo carece de cobertura,
-  si está en curso o es futuro, y si admite comparación. No se calculan crecimientos
-  contra periodos anteriores a la cobertura ni para trimestres en curso.
+  si está en curso o es futuro, si tiene cobertura parcial (`coberturaParcial`) y si admite
+  comparación. No se calculan crecimientos contra periodos anteriores a la cobertura ni para
+  periodos en curso.
   La interfaz oculta estadísticas de periodos sin cobertura, en lugar de mostrarlos
   como cero actividad o incumplimientos.
+
+### Agrupación semestral y anual
+
+Parámetro opcional `agrupacion` (en todos los endpoints de `/api/dashboard-supervision`,
+`/api/supervision-pais` y `/api/supervision-obrero`, incluidos `/estado-congregaciones` e
+`/informes`): `TRIMESTRE` (por defecto, se comporta exactamente como antes), `SEMESTRE` o `ANIO`.
+Un valor distinto responde 400.
+
+- `SEMESTRE`: el semestre del `anio` que contiene el `trimestre` indicado (S1 = T1+T2,
+  S2 = T3+T4). `ANIO`: el año completo (`trimestre` no influye).
+- `comparacion` admite además los valores genéricos `PERIODO_ANTERIOR` y
+  `MISMO_PERIODO_ANIO_ANTERIOR`:
+
+  | Agrupación  | Comparaciones admitidas (la primera es la de defecto) |
+  | ----------- | ----------------------------------------------------- |
+  | `TRIMESTRE` | `TRIMESTRE_ANTERIOR`, `MISMO_TRIMESTRE_ANIO_ANTERIOR`, `PERIODO_ANTERIOR` (= trimestre anterior), `MISMO_PERIODO_ANIO_ANTERIOR` (= mismo trimestre del año anterior) |
+  | `SEMESTRE`  | `PERIODO_ANTERIOR` (S1 2027 → S2 2026; S2 2026 → S1 2026), `MISMO_PERIODO_ANIO_ANTERIOR` (S2 2026 → S2 2025) |
+  | `ANIO`      | `PERIODO_ANTERIOR` (2027 → 2026) |
+
+  Cualquier otra combinación (por ejemplo `ANIO` + `MISMO_PERIODO_ANIO_ANTERIOR` o
+  `SEMESTRE` + `TRIMESTRE_ANTERIOR`) responde 400.
+- `contexto.periodo` y `contexto.periodoComparacion` (tipo `PeriodoContextoDTO`) conservan los
+  campos de siempre y añaden `agrupacion`, `fechaFin` (último día, inclusive) y `trimestres`
+  (números de trimestre del periodo); en `SEMESTRE` también `semestre`. En `SEMESTRE`/`ANIO`,
+  `etiqueta` es `"S2 2026"` / `"2026"`, `nombre` es `"segundo semestre de 2026"` / `"año 2026"` y
+  `trimestre` es el primer trimestre del periodo. `descripcionComparacion`: `"semestre anterior
+  (S1 2026)"`, `"mismo semestre del año anterior (S2 2025)"`, `"año anterior (2025)"`.
+  `contexto.filtros.agrupacion` refleja la agrupación pedida.
+- Cobertura: un periodo agrupado está sin cobertura si termina antes del inicio de cobertura;
+  tiene **cobertura parcial** (`coberturaParcial: true`) si empieza antes (p. ej. el año 2026) y en
+  ese caso no es comparable. Es comparable solo si el periodo terminó (fecha de Bogotá), si él y
+  la comparación empiezan en o después del inicio de cobertura y si ninguno de sus trimestres
+  tiene informes sin ámbito (`contexto.integridad` suma los de todos los trimestres del periodo
+  y de la comparación).
+- Indicadores: `valorPeriodo` suma todos los informes de los trimestres del periodo (abiertos y
+  cerrados). Las variaciones agregan los informes **cerrados** de los trimestres del periodo y
+  solo comparan las Congregaciones Ciudad con informe cerrado **en cada uno** de los trimestres
+  de ambos periodos (`cobertura.unidadesComparadas`): una congregación con un trimestre sin
+  informe cerrado no se compara, porque la diferencia reflejaría la cantidad de informes y no la
+  actividad. La variación por congregación (`/unidades`, `variacionPorServicio`, alertas de
+  variación) sigue la misma regla; si no se cumple, la variación queda sin datos, como hoy.
+- Histórico y tendencias: siempre trimestrales. En `SEMESTRE`/`ANIO` el histórico termina en el
+  último trimestre del periodo que ya comenzó (en un periodo futuro, en su primer trimestre).
+
+#### Entrega en semestre y año (regla exacta)
+
+- **Trimestres de entrega**: los trimestres del periodo cubiertos (empiezan en o después del
+  inicio de cobertura) que **ya comenzaron** en la fecha de Bogotá, terminados o en curso. Los
+  futuros no se esperan. En `TRIMESTRE` es siempre el trimestre seleccionado, como antes
+  (`cobertura.trimestresEntrega`).
+- **Informes esperados** (`cobertura.informesEsperados`) = Congregaciones Ciudad con obrero ×
+  trimestres de entrega. Cada par ciudad × trimestre es `entregado` (informe cerrado),
+  `enElaboracion` (abierto) o `pendiente` (sin informe), como el estado de un trimestre; un
+  trimestre en curso sin informe cuenta como pendiente, igual que hoy en el trimestre en curso.
+- `entregados`, `enElaboracion` y `pendientes` cuentan esos informes (suman `informesEsperados`);
+  `conObrero` y `sinObrero` siguen contando ciudades (una vez, no por trimestre).
+- `porcentajeConInforme` = (entregados + en elaboración) ÷ informes esperados × 100 y
+  `porcentajeEntregado` = entregados ÷ informes esperados × 100. Son `null` sin informes
+  esperados, sin cobertura o con informes sin ámbito en algún trimestre del periodo.
+- `entregaPorPais` aplica la misma regla y añade `informesEsperados` (`total` y `sinObrero`
+  siguen siendo ciudades).
+- `estadoEntrega` de una congregación (`/unidades`, `/estado-congregaciones`, detalle) resume sus
+  trimestres de entrega: `PENDIENTE` si falta alguno, si no `EN_ELABORACION` si alguno está
+  abierto, si no `ENTREGADO`. El filtro `estado` de `/unidades` usa ese valor. En el detalle de un
+  país o campo, `entregaAgregada` cuenta ciudades con ese estado resumido.
+- Alertas: `INFORME_PENDIENTE` y `SECCIONES_SIN_REGISTROS` se evalúan en cada trimestre de
+  entrega (con la etiqueta del trimestre, p. ej. «Q4 2026», y un `id` con sufijo `-2026-Q4`);
+  se omiten los trimestres con informes sin ámbito. `SIN_OBRERO` aparece una vez con la etiqueta
+  del periodo. Las de variación usan el periodo agregado («… en S1 2027 respecto a S2 2026»).
+  Las de tendencia y asunto recurrente siguen siendo trimestrales.
+- `/estado-congregaciones`: los hechos del informe (`ENTREGA_A_TIEMPO`, `CERRADO_AUTOMATICAMENTE`,
+  `SECCIONES_COMPLETAS`, `METAS_CUMPLIDAS`, `ASUNTOS_RESUELTOS`) se observan en cada trimestre de
+  entrega con su etiqueta, de modo que una congregación puede tener, por ejemplo, dos
+  `ENTREGA_A_TIEMPO` (Q3 y Q4); los conteos siguen contando congregaciones, una vez por clave.
+  Las observaciones que proceden de alertas se añaden una sola vez.
+- Las notificaciones programadas (`generarAlertasSupervision`) siguen siendo trimestrales.
 
 ### Listado de informes de todos los obreros
 
@@ -212,7 +289,37 @@ orden `MAYOR_INCREMENTO` / `MAYOR_DISMINUCION` usa el promedio de ese servicio. 
 `porcentajeConInforme` = (entregados + en elaboración) ÷ ciudades con responsable × 100.
 Es el porcentaje de **informes iniciados**, no de entregados.
 `cobertura.porcentajeEntregado` = entregados (cerrados) ÷ ciudades con responsable × 100.
-Sin denominador o sin cobertura temporal los porcentajes son `null`.
+Sin denominador o sin cobertura temporal los porcentajes son `null`. En `SEMESTRE`/`ANIO` el
+denominador es `informesEsperados` (ver «Entrega en semestre y año»).
+
+### Entrega manual frente a cierre automático
+
+`/resumen` (los tres alcances) añade a `cobertura`, sobre los **entregados** del periodo (en
+`SEMESTRE`/`ANIO`, sobre cada informe ciudad × trimestre entregado):
+
+| Campo                     | Regla |
+| ------------------------- | ----- |
+| `entregadosManualmente`   | Cerrado con `usuario_cierre_id` no NULL y `fecha_cierre` no NULL |
+| `cerradosAutomaticamente` | Cerrado con `usuario_cierre_id` NULL y `fecha_cierre` no NULL (cierre del sistema) |
+| `cerradosSinDato`         | Cerrado sin `fecha_cierre` (anterior a la migración 006): no se sabe cómo se cerró |
+
+Los tres suman `entregados`. Si una ciudad tuviera varios informes cerrados en el mismo
+trimestre, basta uno manual para contarla como manual. `cobertura` añade también
+`informesEsperados` y `trimestresEntrega`.
+
+### Historial de entrega (`/tendencias`)
+
+`/tendencias` (los tres alcances) añade `entregaPorPeriodo`: un elemento por trimestre del
+histórico (`periodos`), sobre las Congregaciones Ciudad **con obrero** del alcance:
+
+```json
+{ "periodo": "2026-Q3", "etiqueta": "Q3 2026", "anio": 2026, "trimestre": 3,
+  "esperadas": 12, "entregados": 9, "enElaboracion": 1, "pendientes": 2,
+  "entregadosManualmente": 7, "cerradosAutomaticamente": 2, "cerradosSinDato": 0 }
+```
+
+Los conteos son `null` si el trimestre está fuera de la cobertura, aún no ha comenzado o tiene
+informes sin ámbito. El trimestre en curso se cuenta (sus pendientes son provisionales).
 
 ### Alertas
 
@@ -251,8 +358,12 @@ porque las monedas difieren entre países. Los diezmos no se incluyen.
 Base: `/api/dashboard-supervision`. Header obligatorio: `x-token`.
 
 Parámetros comunes (query): `anio` (o `año`), `trimestre` (1‑4), `pais_id`,
-`congregacion_id`, `campo_id`, `comparacion`. Los IDs deben ser enteros y coherentes con la
-jerarquía; de lo contrario se responde 400.
+`congregacion_id`, `campo_id`, `comparacion`, `agrupacion` (`TRIMESTRE` | `SEMESTRE` | `ANIO`,
+opcional). Los IDs deben ser enteros y coherentes con la jerarquía; de lo contrario se responde 400.
+
+`/filtros` mantiene `comparaciones` (los dos modos trimestrales) y añade `agrupaciones`
+(`[{ valor, etiqueta, comparaciones: [{ valor, etiqueta }] }]`, la primera comparación de cada
+una es la de defecto) y `semestres` (`[{ valor: 1, etiqueta: "S1", trimestres: [1, 2] }, …]`).
 
 | Método | Ruta                      | Parámetros adicionales                                                       |
 | ------ | ------------------------- | ---------------------------------------------------------------------------- |
@@ -271,6 +382,22 @@ desempeño).
 `/estado-congregaciones` existe también en `/api/supervision-pais` (el país asignado se impone
 y otro `pais_id` responde 403) y en `/api/supervision-obrero` (debe indicarse una
 `congregacion_id` o `campo_id` asignada; si no, 403), con el mismo ámbito que `/unidades`.
+
+### Obrero País con varios países (`/api/supervision-pais`)
+
+Los países salen siempre de la sesión (`obtenerContextoObreroPais`: países activos de los que es
+encargado, con el permiso Obrero País). Sin ningún país, 403.
+
+- Con **un** país todo funciona como antes: se impone su país y otro `pais_id` responde 403.
+- Con **varios**: `/filtros` devuelve `paisesAsignados: [{ id, nombre }]` (orden alfabético) y
+  limita `paises`, `congregaciones` y `campos` a sus países. El resto de endpoints aceptan
+  `pais_id`, que debe ser uno de los suyos (si no, 403); sin `pais_id` se usa el primero en
+  orden alfabético. El detalle (`/unidades/:tipo/:id`) admite unidades de cualquiera de sus
+  países y responde 404 para las demás.
+- `paisesAsignados` también se devuelve con un solo país (una entrada).
+- La lectura de informes del Obrero País (`informe-autorizado.ts`, `getInformes`,
+  informes por país) ya usaba todos sus países (`obtenerObrerosAsignadosAlPais(contexto.paises)`
+  y `paisPerteneceAlAlcance`); no se amplía a otros países.
 
 ### Estado de las congregaciones (`GET /estado-congregaciones`)
 
@@ -431,9 +558,7 @@ las restricciones de comparación y los porcentajes separados de iniciados y ent
    El autor histórico no limita los informes consultados, pero una unidad inactiva o
    un cambio de jerarquía no se reconstruye como un catálogo histórico.
 3. **Monedas**: no se suman montos entre países.
-4. **Comparación semestral/anual**: no implementada; queda como trabajo futuro (los módulos de
-   periodos están preparados para agregar nuevos modos).
-5. La caché es por proceso; en despliegues con varias instancias cada una mantiene la suya.
+4. La caché es por proceso; en despliegues con varias instancias cada una mantiene la suya.
 
 ## Pruebas
 
@@ -448,3 +573,9 @@ clasificación de actividades, validación de jerarquía y el middleware de role
 las congregaciones (caso positivo y negativo), la exclusión de las congregaciones sin obrero, los
 conteos antes de filtrar, los filtros `solo`, `tipo`, `busqueda`, la paginación y el ámbito de
 los tres alcances.
+`tests/dashboardSupervision/periodos.test.ts` cubre los periodos SEMESTRE/ANIO (fechas, etiquetas,
+comparaciones válidas e inválidas, cobertura parcial) y que TRIMESTRE no cambia;
+`tests/dashboardSupervision/agrupacion.test.ts`, la agregación de indicadores y variaciones, la
+entrega por periodo, `entregadosManualmente` / `cerradosAutomaticamente` / `cerradosSinDato` y
+`entregaPorPeriodo`; `tests/supervisionPais/varios-paises.test.ts`, el Obrero País con varios
+países.

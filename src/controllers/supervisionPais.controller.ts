@@ -12,43 +12,68 @@ import {
 } from "../services/dashboardSupervision.service";
 import { CustomRequest } from "../middlewares/validar-jwt";
 import { FiltrosDisponiblesDTO, TipoUnidad } from "../types/dashboardSupervision.dto";
-import { paisPerteneceAlAlcance } from "../services/supervisionPais.scope";
+import {
+  ordenarPaisesAsignados,
+  paisPerteneceAlAlcance,
+  resolverPaisSupervision,
+} from "../services/supervisionPais.scope";
 
-const paisIdDe = (req: Request) => (req as CustomRequest).paisSupervisionId;
+/** Países del Obrero País, siempre desde la sesión (`validar-supervision-pais`). */
+const paisesIdsDe = (req: Request): number[] => {
+  const solicitud = req as CustomRequest;
+  if (solicitud.paisesSupervisionIds?.length) return solicitud.paisesSupervisionIds;
+  return solicitud.paisSupervisionId ? [solicitud.paisSupervisionId] : [];
+};
 
-const obtenerFiltrosPais = async (paisId: number): Promise<FiltrosDisponiblesDTO> => {
+const obtenerFiltrosPais = async (paisesIds: number[]): Promise<FiltrosDisponiblesDTO> => {
   const filtros = await obtenerFiltrosDisponibles();
-  const congregaciones = filtros.congregaciones.filter((congregacion) => congregacion.pais_id === paisId);
+  const congregaciones = filtros.congregaciones.filter(
+    (congregacion) => congregacion.pais_id != null && paisesIds.includes(congregacion.pais_id),
+  );
   const idsCongregaciones = new Set(congregaciones.map((congregacion) => congregacion.id));
 
   return {
     ...filtros,
-    paises: filtros.paises.filter((pais) => pais.id === paisId),
+    paises: filtros.paises.filter((pais) => paisesIds.includes(pais.id)),
     congregaciones,
     campos: filtros.campos.filter(
       (campo) => campo.congregacion_id != null && idsCongregaciones.has(campo.congregacion_id),
     ),
+    paisesAsignados: ordenarPaisesAsignados(paisesIds, filtros.paises),
   };
 };
 
-const leerFiltrosPais = (req: Request) => {
-  const paisAsignado = paisIdDe(req);
-  if (!paisAsignado) throw new ErrorDashboard("No se encontró el país asignado.", 403);
+/**
+ * Filtros del Obrero País. El país consultado sale de la sesión: con un solo país se impone;
+ * con varios, `pais_id` debe ser uno de los suyos y, sin él, se usa el primero alfabético.
+ */
+const leerFiltrosPais = async (req: Request) => {
+  const paisesIds = paisesIdsDe(req);
+  if (!paisesIds.length) throw new ErrorDashboard("No se encontró el país asignado.", 403);
 
   const filtros = leerFiltros(req.query);
-  if (filtros.pais_id !== null && !paisPerteneceAlAlcance(filtros.pais_id, [paisAsignado])) {
+  if (paisesIds.length === 1) {
+    if (filtros.pais_id !== null && !paisPerteneceAlAlcance(filtros.pais_id, paisesIds)) {
+      throw new ErrorDashboard("No tiene permiso para consultar información de ese país.", 403);
+    }
+    return { ...filtros, pais_id: paisesIds[0] };
+  }
+
+  const asignados = ordenarPaisesAsignados(paisesIds, (await obtenerFiltrosDisponibles()).paises);
+  const paisId = resolverPaisSupervision(asignados, filtros.pais_id);
+  if (paisId === null) {
     throw new ErrorDashboard("No tiene permiso para consultar información de ese país.", 403);
   }
-  return { ...filtros, pais_id: paisAsignado };
+  return { ...filtros, pais_id: paisId };
 };
 
 const manejar =
-  (accion: (req: Request, paisId: number) => Promise<unknown>) =>
+  (accion: (req: Request, paisesIds: number[]) => Promise<unknown>) =>
   async (req: Request, res: Response) => {
     try {
-      const paisId = paisIdDe(req);
-      if (!paisId) throw new ErrorDashboard("No se encontró el país asignado.", 403);
-      const datos = await accion(req, paisId);
+      const paisesIds = paisesIdsDe(req);
+      if (!paisesIds.length) throw new ErrorDashboard("No se encontró el país asignado.", 403);
+      const datos = await accion(req, paisesIds);
       return res.json({ ok: true, ...(datos as object) });
     } catch (error) {
       if (error instanceof ErrorDashboard) {
@@ -62,20 +87,20 @@ const manejar =
     }
   };
 
-export const getFiltrosSupervisionPais = manejar(async (_req, paisId) => ({
-  filtros: await obtenerFiltrosPais(paisId),
+export const getFiltrosSupervisionPais = manejar(async (_req, paisesIds) => ({
+  filtros: await obtenerFiltrosPais(paisesIds),
 }));
 
 export const getResumenSupervisionPais = manejar(async (req) => ({
-  resumen: await obtenerResumen(leerFiltrosPais(req)),
+  resumen: await obtenerResumen(await leerFiltrosPais(req)),
 }));
 
 export const getTendenciasSupervisionPais = manejar(async (req) => ({
-  tendencias: await obtenerTendencias(leerFiltrosPais(req)),
+  tendencias: await obtenerTendencias(await leerFiltrosPais(req)),
 }));
 
 export const getAlertasSupervisionPais = manejar(async (req) => ({
-  alertas: await obtenerAlertas(leerFiltrosPais(req), {
+  alertas: await obtenerAlertas(await leerFiltrosPais(req), {
     tipo: typeof req.query.tipo === "string" ? req.query.tipo.trim() : undefined,
     nivel: typeof req.query.nivel === "string" ? req.query.nivel.trim() : undefined,
   }),
@@ -87,7 +112,7 @@ const enteroPositivo = (valor: unknown) => {
 };
 
 export const getUnidadesSupervisionPais = manejar(async (req) => ({
-  unidades: await obtenerUnidades(leerFiltrosPais(req), {
+  unidades: await obtenerUnidades(await leerFiltrosPais(req), {
     busqueda: typeof req.query.busqueda === "string" ? req.query.busqueda.trim() : undefined,
     tipo: typeof req.query.tipo === "string" ? req.query.tipo.trim() : undefined,
     estado: typeof req.query.estado === "string" ? req.query.estado.trim() : undefined,
@@ -100,7 +125,7 @@ export const getUnidadesSupervisionPais = manejar(async (req) => ({
 }));
 
 export const getEstadoCongregacionesSupervisionPais = manejar(async (req) =>
-  obtenerEstadoCongregaciones(leerFiltrosPais(req), {
+  obtenerEstadoCongregaciones(await leerFiltrosPais(req), {
     busqueda: typeof req.query.busqueda === "string" ? req.query.busqueda.trim() : undefined,
     solo: typeof req.query.solo === "string" ? req.query.solo.trim() : undefined,
     tipo: typeof req.query.tipo === "string" ? req.query.tipo.trim() : undefined,
@@ -109,13 +134,13 @@ export const getEstadoCongregacionesSupervisionPais = manejar(async (req) =>
   }),
 );
 
-export const getDetalleUnidadSupervisionPais = manejar(async (req, paisId) => {
+export const getDetalleUnidadSupervisionPais = manejar(async (req, paisesIds) => {
   const tipo = String(req.params.tipo).toUpperCase() as TipoUnidad;
   const id = Number(req.params.id);
-  const catalogo = await obtenerFiltrosPais(paisId);
+  const catalogo = await obtenerFiltrosPais(paisesIds);
   const pertenece =
     tipo === "PAIS"
-      ? id === paisId
+      ? paisesIds.includes(id)
       : tipo === "CONGREGACION"
         ? catalogo.congregaciones.some((congregacion) => congregacion.id === id)
         : tipo === "CAMPO"
@@ -127,6 +152,6 @@ export const getDetalleUnidadSupervisionPais = manejar(async (req, paisId) => {
   }
 
   return {
-    detalle: await obtenerDetalleUnidad(leerFiltrosPais(req), tipo, id),
+    detalle: await obtenerDetalleUnidad(await leerFiltrosPais(req), tipo, id),
   };
 });

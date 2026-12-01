@@ -14,7 +14,10 @@ export interface CustomRequest extends Request {
   email?: string;
   sessionType?: "NORMAL" | "QR";
   isLoginCodeQr?: boolean;
+  /** País del Obrero País cuando tiene uno solo (`validar-supervision-pais`). */
   paisSupervisionId?: number;
+  /** Todos los países activos del Obrero País (`validar-supervision-pais`). */
+  paisesSupervisionIds?: number[];
 }
 
 /**

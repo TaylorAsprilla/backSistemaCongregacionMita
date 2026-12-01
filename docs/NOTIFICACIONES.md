@@ -53,6 +53,7 @@ Migración `migrations/017-notificaciones.sql` (tabla nueva, no toca datos exist
 | Alertas del Dashboard de Supervisión (variaciones, tendencias, asuntos recurrentes) | ADMINISTRATIVA | Solo quienes tienen el permiso autorizado del dashboard (`DASHBOARD_SUPERVISION_CONFIG.rolesAutorizados`). |
 | Alertas de su propia congregación: puntos de atención y aspectos favorables (variaciones, tendencias, asunto recurrente, informe no entregado) | INFORMATIVA | Responsables vigentes de la Congregación Ciudad. Enlazan a su panel de informes. Clave `SUPERVISION_CIUDAD:{alerta}:{año}-T{trimestre}` |
 | Aviso de que hay más alertas que el tope (`SUPERVISION_RESUMEN`) | ADMINISTRATIVA | Quienes pueden ver el dashboard; una vez por periodo |
+| Resumen de su país (`SUPERVISION_PAIS_RESUMEN`): congregaciones con puntos de atención | INFORMATIVA | Obreros País (`obtenerObrerosPais`): **uno** por país y periodo. Clave `SUPERVISION_PAIS:{paisId}:{año}-T{trimestre}`; enlace `/sistema/ver-informes-pais?anio=…&trimestre=…` |
 | Nueva solicitud multimedia (correo verificado) | SOLICITUD | Aprobadores multimedia con responsabilidad sobre el país / congregación / campo de la persona. |
 | Solicitud aprobada / rechazada | SOLICITUD | La persona que hizo la solicitud. |
 | Solicitudes pendientes (semanal) | PENDIENTE | Aprobadores multimedia con pendientes en su ámbito. |
@@ -64,6 +65,20 @@ Reglas:
 - **Fecha límite**: únicamente la de `helpers/periodoInforme.ts`; no se inventan vencimientos.
 - **Alertas de supervisión**: se calculan sobre el último trimestre **cerrado**, con el motor y los umbrales del dashboard (`DASHBOARD_SUPERVISION_CONFIG.umbrales`). El mensaje trae periodo actual, periodo de comparación, valor anterior, valor actual y porcentaje. Es información de seguimiento: sin puntajes ni rankings. `INFORME_PENDIENTE` se excluye porque lo cubren los recordatorios por fecha límite.
 - Las alertas `ADMINISTRATIVA` además se **filtran al consultar**: si un usuario pierde el permiso, deja de verlas.
+- **Enlaces de las alertas de una congregación**: las notificaciones por alerta (administración y responsables) llevan a
+  `/sistema/dashboard-supervision?anio=…&trimestre=…&pais_id={país}&detalle=CONGREGACION%3A{id}` y
+  `/sistema/dashboard-informes-obrero?anio=…&trimestre=…&pais_id={país}&detalle=CONGREGACION%3A{id}` para abrir el detalle de
+  esa congregación (`pais_id` se omite si no se conoce). Los dos puntos van codificados (`%3A`; decodificado:
+  `CONGREGACION:{id}`) porque `sanitizarUrlDestino` solo admite caracteres seguros. La `claveEvento` no cambió, así que no se
+  repiten avisos ya enviados; el aviso de excedente (`SUPERVISION_RESUMEN`) conserva su enlace al tablero.
+- **Resumen al Obrero País**: por cada país con al menos una Congregación Ciudad con puntos de atención (alertas de nivel
+  ATENCION del último trimestre cerrado), su Obrero País recibe un único resumen: «En el tercer trimestre de 2026 hay 3
+  congregaciones de Colombia con puntos de atención: 2 con informe pendiente, 1 con variación a la baja y 1 con asuntos
+  pendientes recurrentes.». Cuenta congregaciones (cada una una vez por tipo: informe pendiente, secciones sin registros,
+  tendencia a la baja, variación a la baja, asuntos pendientes recurrentes); no compara ni ordena. Las congregaciones sin
+  obrero (alerta `SIN_OBRERO`) no cuentan. Si el Obrero País es además responsable de una de esas congregaciones recibe
+  también los avisos de su congregación (son otros eventos), pero el resumen se crea una sola vez. Desactivable con
+  `NOTIF_SUPERVISION_PAIS=false`.
 - No existe un estado "informe devuelto / requiere corrección" ni un evento discreto de "informe actualizado" (las secciones se guardan por separado), por lo que no se generan esas notificaciones.
 
 ## Tareas programadas (solo `NODE_ENV=production`)
@@ -81,6 +96,7 @@ Reglas:
 | `NOTIF_SUPERVISION_MAX` | `200` | Tope de alertas nuevas por administrador y ejecución. |
 | `NOTIF_SUPERVISION_RESPONSABLES` | `true` | `false` desactiva las alertas a los responsables de cada Congregación Ciudad. |
 | `NOTIF_SUPERVISION_MAX_CONGREGACION` | `15` | Tope de alertas por congregación y periodo para sus responsables (primero los puntos de atención). |
+| `NOTIF_SUPERVISION_PAIS` | `true` | `false` desactiva el resumen por país a los Obreros País. |
 
 ## Actualización automática
 

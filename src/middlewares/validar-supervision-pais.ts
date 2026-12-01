@@ -19,14 +19,17 @@ const validarSupervisionPais = async (
         msg: "No tiene permiso para acceder a la supervisión del país.",
       });
     }
-    if (contexto.paises.length !== 1) {
+    if (!contexto.paises.length) {
       return res.status(403).json({
         ok: false,
-        msg: "Se requiere exactamente un país activo asignado para usar esta supervisión.",
+        msg: "Se requiere al menos un país activo asignado para usar esta supervisión.",
       });
     }
 
-    req.paisSupervisionId = contexto.paises[0];
+    // Con varios países, el controlador elige el solicitado (`pais_id`, si es suyo) o el primero
+    // en orden alfabético. Con uno solo, todo funciona como siempre.
+    req.paisesSupervisionIds = [...contexto.paises];
+    if (contexto.paises.length === 1) req.paisSupervisionId = contexto.paises[0];
     return next();
   } catch (error) {
     console.error("[SUPERVISION-PAIS] Error validando el alcance del usuario:", error);

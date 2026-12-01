@@ -1,5 +1,12 @@
 import { FiltrosDashboard } from "../../types/dashboardSupervision.dto";
-import { esModoComparacion, esPeriodoValido, Periodo } from "./periodos";
+import {
+  comparacionPorDefecto,
+  esAgrupacion,
+  esComparacionValida,
+  esModoComparacion,
+  esPeriodoValido,
+  Periodo,
+} from "./periodos";
 
 export interface CatalogoJerarquia {
   paises: Map<number, { id: number }>;
@@ -45,9 +52,26 @@ export const parsearFiltros = (
     return { ok: false, msg: "El año o el trimestre no son válidos." };
   }
 
-  const comparacion = query.comparacion ?? "TRIMESTRE_ANTERIOR";
+  const agrupacionCruda = query.agrupacion;
+  const agrupacion =
+    agrupacionCruda === undefined || agrupacionCruda === null || agrupacionCruda === ""
+      ? "TRIMESTRE"
+      : String(agrupacionCruda).trim().toUpperCase();
+  if (!esAgrupacion(agrupacion)) {
+    return { ok: false, msg: "La agrupación debe ser TRIMESTRE, SEMESTRE o ANIO." };
+  }
+
+  const comparacion = query.comparacion ?? comparacionPorDefecto(agrupacion);
   if (!esModoComparacion(comparacion)) {
     return { ok: false, msg: "El modo de comparación no es válido." };
+  }
+  if (!esComparacionValida(agrupacion, comparacion)) {
+    return {
+      ok: false,
+      msg: agrupacion === "ANIO"
+        ? "Con la agrupación anual solo se puede comparar con el año anterior (PERIODO_ANTERIOR)."
+        : "El modo de comparación no es válido para la agrupación seleccionada.",
+    };
   }
 
   return {
@@ -59,6 +83,7 @@ export const parsearFiltros = (
       congregacion_id: congregacion_id ?? null,
       campo_id: campo_id ?? null,
       comparacion,
+      agrupacion,
     },
   };
 };

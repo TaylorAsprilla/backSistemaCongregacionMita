@@ -40,6 +40,8 @@ export const NOTIFICACIONES_CONFIG = {
     maximoPorEjecucion: entero(process.env.NOTIF_SUPERVISION_MAX, 200),
     /** Los responsables de cada Congregación Ciudad reciben las alertas de su congregación. */
     notificarResponsables: process.env.NOTIF_SUPERVISION_RESPONSABLES !== "false",
+    /** Los Obreros País reciben un resumen por país y periodo de las congregaciones con puntos de atención. */
+    notificarObrerosPais: process.env.NOTIF_SUPERVISION_PAIS !== "false",
     /** Tope de alertas por congregación y periodo para sus responsables. */
     maximoPorCongregacion: entero(process.env.NOTIF_SUPERVISION_MAX_CONGREGACION, 15),
   },

@@ -14,6 +14,7 @@ const preparar = (
   const llamadas: { where: { id: string; usuario_id?: { in: number[] } } }[] = [];
   const exports: Partial<typeof Autorizacion> = {};
   let consultasContexto = 0;
+  const paisesConsultados: number[][] = [];
   runInNewContext(readFileSync(require.resolve("../../src/helpers/informe-autorizado"), "utf8"), {
     exports,
     console,
@@ -51,7 +52,10 @@ const preparar = (
             consultasContexto++;
             return paises ? { paises } : null;
           },
-          obtenerObrerosAsignadosAlPais: async () => [8, 9],
+          obtenerObrerosAsignadosAlPais: async (ids: number[]) => {
+            paisesConsultados.push([...ids]);
+            return [8, 9];
+          },
         };
         case "../services/supervisionObrero.authorization": return {
           obtenerContextoObrero: async () => null,
@@ -66,7 +70,11 @@ const preparar = (
   const consultar = exports.obtenerInformeAutorizado;
   if (!consultar) throw new Error("Falta obtenerInformeAutorizado");
   const request = (id?: number) => ({ id } as Request & { id?: number });
-  return { consultar, llamadas, request, consultasContexto: () => consultasContexto };
+  return {
+    consultar, llamadas, request,
+    consultasContexto: () => consultasContexto,
+    paisesConsultados: () => paisesConsultados,
+  };
 };
 
 describe("lectura de informes por rol", () => {
@@ -88,6 +96,13 @@ describe("lectura de informes por rol", () => {
     const prueba = preparar(["2"], [1], false, 8);
     await prueba.consultar(prueba.request(1), "12");
     assert.equal(prueba.llamadas[0].where.id, "12");
+  });
+
+  it("el obrero país con varios países consulta los autores de todos sus países y de ningún otro", async () => {
+    const prueba = preparar(["2"], [1, 2], false, 8);
+    await prueba.consultar(prueba.request(1), "12");
+    assert.deepEqual(JSON.parse(JSON.stringify(prueba.paisesConsultados())), [[1, 2]]);
+    assert.deepEqual(JSON.parse(JSON.stringify(prueba.llamadas[0].where.usuario_id)), { in: [1, 8, 9] });
   });
 
   it("no consulta informes sin usuario autenticado", async () => {

@@ -7,6 +7,7 @@ import {
   ContextoDashboard,
   DetalleUnidadDTO,
   EntregaPaisDTO,
+  EntregaPeriodoDTO,
   EstadoCongregacionDTO,
   EstadoCongregacionesDTO,
   EstadoCongregacionesPaisDTO,
@@ -16,6 +17,7 @@ import {
   FiltrosDisponiblesDTO,
   IndicadorDTO,
   OrdenUnidades,
+  PeriodoContextoDTO,
   PeriodoDTO,
   ResumenDTO,
   SerieDTO,
@@ -52,6 +54,7 @@ import {
 import { CatalogoJerarquia, parsearFiltros, validarJerarquia } from "./dashboardSupervision/jerarquia";
 import {
   calcularObservaciones,
+  combinarObservaciones,
   crearConteo,
   esClaveObservacion,
   ObservacionesCongregacion,
@@ -67,17 +70,27 @@ import {
   sumarValor,
 } from "./dashboardSupervision/metricas";
 import {
+  AGRUPACIONES,
   clavePeriodo,
   compararPeriodos,
+  COMPARACIONES_POR_AGRUPACION,
+  comparacionAgrupada,
   coberturaTemporal,
-  descripcionComparacion,
+  descripcionComparacionAgrupada,
+  etiquetaAgrupado,
   etiquetaPeriodo,
+  fechaBogota,
+  fechaFinAgrupado,
+  fechaFinExclusivaAgrupado,
   fechaFinExclusivaPeriodo,
+  fechaInicioAgrupado,
   fechaInicioPeriodo,
   MODOS_COMPARACION,
+  nombreAgrupado,
   nombrePeriodo,
   Periodo,
-  periodoComparacion,
+  PeriodoAgrupado,
+  periodoAgrupado,
   periodoAnterior,
   periodoDesdeFecha,
   periodosHistorico,
@@ -117,8 +130,27 @@ interface Catalogo extends CatalogoJerarquia {
 interface Dataset {
   filtros: FiltrosDashboard;
   contexto: ContextoDashboard;
+  /**
+   * Trimestre de referencia. En TRIMESTRE es el seleccionado; en SEMESTRE y ANIO es el último
+   * trimestre del periodo que ya comenzó (base del histórico y de las alertas de tendencia).
+   */
   periodo: Periodo;
+  /** Trimestre de comparación en TRIMESTRE; en SEMESTRE y ANIO, el último de la comparación. */
   comparacion: Periodo;
+  /** `false` en TRIMESTRE: todo se comporta como siempre. */
+  esAgrupado: boolean;
+  agrupado: PeriodoAgrupado;
+  agrupadoComparacion: PeriodoAgrupado;
+  /** Trimestres del periodo y de la comparación (en TRIMESTRE, uno solo). */
+  trimestres: Periodo[];
+  trimestresComparacion: Periodo[];
+  /**
+   * Trimestres que cuentan para la entrega. En TRIMESTRE, el seleccionado (como siempre); en
+   * SEMESTRE y ANIO, los cubiertos que ya comenzaron (terminados o en curso), nunca los futuros.
+   */
+  trimestresEntrega: Periodo[];
+  /** Informes sin ámbito por trimestre (`clavePeriodo`). */
+  sinAmbitoPorTrimestre: Map<string, number>;
   historico: Periodo[];
   unidades: Unidad[];
   usuarios: Map<number, consultas.FilaUsuario>;
@@ -172,6 +204,28 @@ const periodoDTO = (periodo: Periodo): PeriodoDTO => ({
   nombre: nombrePeriodo(periodo),
   fechaInicio: fechaInicioPeriodo(periodo),
 });
+
+const periodoContextoDTO = (periodo: PeriodoAgrupado): PeriodoContextoDTO => ({
+  anio: periodo.anio,
+  trimestre: periodo.trimestres[0].trimestre,
+  etiqueta: etiquetaAgrupado(periodo),
+  nombre: nombreAgrupado(periodo),
+  fechaInicio: fechaInicioAgrupado(periodo),
+  agrupacion: periodo.agrupacion,
+  ...(periodo.agrupacion === "SEMESTRE" ? { semestre: periodo.numero } : {}),
+  fechaFin: fechaFinAgrupado(periodo),
+  trimestres: periodo.trimestres.map((t) => t.trimestre),
+});
+
+/** Hoy (`YYYY-MM-DD`) en Bogotá. */
+const hoy = () => fechaBogota(new Date());
+
+const trimestreCubierto = (periodo: Periodo) =>
+  fechaInicioPeriodo(periodo) >= DASHBOARD_SUPERVISION_CONFIG.inicioCobertura;
+
+const trimestreIniciado = (periodo: Periodo) => fechaInicioPeriodo(periodo) <= hoy();
+
+const trimestreTerminado = (periodo: Periodo) => fechaFinExclusivaPeriodo(periodo) <= hoy();
 
 const obtenerCatalogo = (): Promise<Catalogo> =>
   conCache("catalogo", async () => {
@@ -365,14 +419,42 @@ const agregadoDeInformes = (ds: Dataset, informes: Iterable<consultas.FilaInform
   return agregarInformes([...ids].map((id) => ds.metricas.get(id)));
 };
 
-const agregadoUnidad = (ds: Dataset, unidad: Unidad, periodo: Periodo) =>
-  agregadoDeInformes(ds, informesDe(ds, unidad, periodo));
-
 const agregadoCerrado = (ds: Dataset, unidad: Unidad, periodo: Periodo) =>
   fechaInicioPeriodo(periodo) >= DASHBOARD_SUPERVISION_CONFIG.inicioCobertura &&
   fechaFinExclusivaPeriodo(periodo) <= new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" })
     ? agregadoDeInformes(ds, informesDe(ds, unidad, periodo).filter((i) => i.estado === "Cerrado"))
     : crearAgregado();
+
+/** Informes de la unidad en varios trimestres. */
+const informesEn = (ds: Dataset, unidad: Unidad, trimestres: Periodo[]) =>
+  trimestres.flatMap((p) => informesDe(ds, unidad, p));
+
+/**
+ * Informes cerrados de la unidad en TODOS los trimestres indicados, o `null` si en alguno no tiene
+ * informe cerrado. Un periodo agrupado incompleto no se compara: sumaría menos informes y la
+ * diferencia reflejaría la cantidad de informes, no la actividad.
+ */
+const cerradosCompletos = (ds: Dataset, unidad: Unidad, trimestres: Periodo[]) => {
+  const cerrados: consultas.FilaInforme[] = [];
+  for (const p of trimestres) {
+    const delTrimestre = informesDe(ds, unidad, p).filter((i) => i.estado === "Cerrado");
+    if (!delTrimestre.length) return null;
+    cerrados.push(...delTrimestre);
+  }
+  return cerrados;
+};
+
+/**
+ * Agregado de los informes cerrados de un periodo (uno o varios trimestres). Con varios trimestres
+ * exige las mismas reglas que `agregadoCerrado` en cada uno (cubierto y terminado) y un informe
+ * cerrado en cada uno; si alguna no se cumple, devuelve un agregado vacío (sin datos).
+ */
+const agregadoCerradoPeriodo = (ds: Dataset, unidad: Unidad, trimestres: Periodo[]) => {
+  if (trimestres.length === 1) return agregadoCerrado(ds, unidad, trimestres[0]);
+  if (!trimestres.every((p) => trimestreCubierto(p) && trimestreTerminado(p))) return crearAgregado();
+  const cerrados = cerradosCompletos(ds, unidad, trimestres);
+  return cerrados ? agregadoDeInformes(ds, cerrados) : crearAgregado();
+};
 
 const variacionPeriodo = (ds: Dataset, anterior: number | null, actual: number | null): Variacion => {
   const cobertura = ds.contexto.coberturaTemporal;
@@ -395,42 +477,141 @@ export const estadoEntrega = (
   return "PENDIENTE";
 };
 
-const estadoUnidad = (ds: Dataset, unidad: Unidad): EstadoEntrega =>
+const estadoEn = (ds: Dataset, unidad: Unidad, periodo: Periodo): EstadoEntrega =>
   estadoEntrega(
     unidad.obreros.length > 0,
-    informesDe(ds, unidad, ds.periodo).map((i) => i.estado),
+    informesDe(ds, unidad, periodo).map((i) => i.estado),
   );
 
+/**
+ * Estado de entrega de la unidad en el periodo. En SEMESTRE y ANIO resume los trimestres de
+ * entrega: PENDIENTE si falta alguno, EN_ELABORACION si alguno sigue abierto y ENTREGADO si
+ * todos están cerrados.
+ */
+const estadoUnidad = (ds: Dataset, unidad: Unidad): EstadoEntrega => {
+  if (!ds.esAgrupado) return estadoEn(ds, unidad, ds.periodo);
+  if (!unidad.obreros.length) return "SIN_OBRERO";
+  const trimestres = ds.trimestresEntrega.length ? ds.trimestresEntrega : ds.trimestres;
+  const estados = trimestres.map((p) => estadoEn(ds, unidad, p));
+  if (estados.includes("PENDIENTE")) return "PENDIENTE";
+  if (estados.includes("EN_ELABORACION")) return "EN_ELABORACION";
+  return "ENTREGADO";
+};
+
+type FormaCierre = "MANUAL" | "AUTOMATICO" | "SIN_DATO";
+
+/**
+ * Cómo se cerró el informe entregado: MANUAL (cerrado por un usuario), AUTOMATICO (cerrado por el
+ * sistema al vencer el plazo) o SIN_DATO (sin `fecha_cierre`, anterior a la migración 006).
+ */
+const formaCierre = (informes: consultas.FilaInforme[]): FormaCierre => {
+  const cerrados = informes.filter((i) => i.estado === "Cerrado" && i.fecha_cierre);
+  if (cerrados.some((i) => i.usuario_cierre_id !== null && i.usuario_cierre_id !== undefined)) return "MANUAL";
+  if (cerrados.length) return "AUTOMATICO";
+  return "SIN_DATO";
+};
+
+interface ConteoEntrega {
+  ciudades: number;
+  sinObrero: number;
+  conObrero: number;
+  /** Ciudades con obrero × trimestres. */
+  esperados: number;
+  entregados: number;
+  enElaboracion: number;
+  pendientes: number;
+  entregadosManualmente: number;
+  cerradosAutomaticamente: number;
+  cerradosSinDato: number;
+}
+
+/**
+ * Cuenta la entrega de informes de las Congregaciones Ciudad indicadas en los trimestres
+ * indicados: cada ciudad con obrero espera un informe por trimestre. Las ciudades sin obrero
+ * solo suman en `sinObrero` (una vez, no por trimestre).
+ */
+const contarEntrega = (ds: Dataset, ciudades: Unidad[], trimestres: Periodo[]): ConteoEntrega => {
+  const conteo: ConteoEntrega = {
+    ciudades: ciudades.length, sinObrero: 0, conObrero: 0, esperados: 0, entregados: 0,
+    enElaboracion: 0, pendientes: 0, entregadosManualmente: 0, cerradosAutomaticamente: 0, cerradosSinDato: 0,
+  };
+  for (const ciudad of ciudades) {
+    if (!ciudad.obreros.length) {
+      conteo.sinObrero++;
+      continue;
+    }
+    conteo.conObrero++;
+    for (const periodo of trimestres) {
+      conteo.esperados++;
+      const informes = informesDe(ds, ciudad, periodo);
+      const estado = estadoEntrega(true, informes.map((i) => i.estado));
+      if (estado === "EN_ELABORACION") conteo.enElaboracion++;
+      else if (estado === "PENDIENTE") conteo.pendientes++;
+      else if (estado === "ENTREGADO") {
+        conteo.entregados++;
+        const forma = formaCierre(informes);
+        if (forma === "MANUAL") conteo.entregadosManualmente++;
+        else if (forma === "AUTOMATICO") conteo.cerradosAutomaticamente++;
+        else conteo.cerradosSinDato++;
+      }
+    }
+  }
+  return conteo;
+};
+
+/** Porcentaje de entrega (un decimal), o `null` sin denominador, sin cobertura o con informes sin ámbito. */
+const porcentajeEntrega = (ds: Dataset, numerador: number, denominador: number) =>
+  denominador > 0 && !ds.contexto.coberturaTemporal.sinCobertura &&
+  !ds.contexto.integridad.informesSinAmbitoPeriodo
+    ? Math.round((numerador / denominador) * 1000) / 10
+    : null;
+
+const sinAmbitoEn = (ds: Dataset, periodo: Periodo) => ds.sinAmbitoPorTrimestre.get(clavePeriodo(periodo)) ?? 0;
+
+/**
+ * Alertas de la unidad. En TRIMESTRE se calculan como siempre. En SEMESTRE y ANIO:
+ *  - INFORME_PENDIENTE y SECCIONES_SIN_REGISTROS se evalúan en cada trimestre de entrega, con la
+ *    etiqueta de ese trimestre (y un `id` que la distingue);
+ *  - SIN_OBRERO y las de variación usan el periodo agregado;
+ *  - las de tendencia y asunto recurrente siguen siendo trimestrales (histórico hasta el trimestre
+ *    de referencia).
+ */
 const calcularAlertasUnidad = (ds: Dataset, unidad: Unidad): AlertaDTO[] => {
   if (ds.contexto.coberturaTemporal.sinCobertura) return [];
-  const etiqueta = etiquetaPeriodo(ds.periodo);
-  const etiquetaComparacion = etiquetaPeriodo(ds.comparacion);
+  const etiqueta = ds.contexto.periodo.etiqueta;
+  const etiquetaComparacion = ds.contexto.periodoComparacion.etiqueta;
+  const etiquetaReferencia = etiquetaPeriodo(ds.periodo);
   const alertas: AlertaDTO[] = [];
+  const conTrimestre = (alerta: AlertaDTO, periodo: Periodo): AlertaDTO =>
+    ds.esAgrupado ? { ...alerta, id: `${alerta.id}-${clavePeriodo(periodo)}` } : alerta;
 
-  if (estadoUnidad(ds, unidad) === "PENDIENTE" && !ds.contexto.integridad.informesSinAmbitoPeriodo) {
-    alertas.push(alertaInformePendiente(unidad.ref, etiqueta));
+  for (const periodo of ds.trimestresEntrega) {
+    if (estadoEn(ds, unidad, periodo) === "PENDIENTE" && !sinAmbitoEn(ds, periodo)) {
+      alertas.push(conTrimestre(alertaInformePendiente(unidad.ref, etiquetaPeriodo(periodo)), periodo));
+    }
   }
 
   // Alertas que no dependen de comparar periodos. Igual que el estado de entrega, no se
   // calculan si el periodo tiene informes antiguos sin congregación asignada: no se puede
   // saber a qué unidad pertenecen.
-  if (!ds.contexto.integridad.informesSinAmbitoPeriodo) {
-    if (estadoUnidad(ds, unidad) === "SIN_OBRERO") {
-      alertas.push(alertaSinObrero(unidad.ref, etiqueta));
-    }
+  if (!ds.contexto.integridad.informesSinAmbitoPeriodo && !unidad.obreros.length) {
+    alertas.push(alertaSinObrero(unidad.ref, etiqueta));
+  }
+  for (const periodo of ds.trimestresEntrega) {
+    if (sinAmbitoEn(ds, periodo)) continue;
     const seccionesSinRegistros = alertaSeccionesSinRegistros(
       unidad.ref,
-      agregadoCerrado(ds, unidad, ds.periodo),
-      etiqueta,
+      agregadoCerrado(ds, unidad, periodo),
+      etiquetaPeriodo(periodo),
     );
-    if (seccionesSinRegistros) alertas.push(seccionesSinRegistros);
+    if (seccionesSinRegistros) alertas.push(conTrimestre(seccionesSinRegistros, periodo));
   }
 
   if (ds.contexto.coberturaTemporal.comparable) alertas.push(
     ...alertasVariacion(
       unidad.ref,
-      agregadoCerrado(ds, unidad, ds.periodo),
-      agregadoCerrado(ds, unidad, ds.comparacion),
+      agregadoCerradoPeriodo(ds, unidad, ds.trimestres),
+      agregadoCerradoPeriodo(ds, unidad, ds.trimestresComparacion),
       etiqueta,
       etiquetaComparacion,
     ),
@@ -440,7 +621,7 @@ const calcularAlertasUnidad = (ds: Dataset, unidad: Unidad): AlertaDTO[] => {
     ...alertasTendencia(
       unidad.ref,
       ds.historico.map((p) => agregadoCerrado(ds, unidad, p)),
-      etiqueta,
+      etiquetaReferencia,
     ),
   );
 
@@ -450,7 +631,7 @@ const calcularAlertasUnidad = (ds: Dataset, unidad: Unidad): AlertaDTO[] => {
     return informes.flatMap((i) => (ds.asuntos.get(i.id) ?? []).map((a) => a.asunto));
   });
   alertas.push(
-    ...alertasAsuntosRecurrentes(unidad.ref, detectarAsuntosRecurrentes(asuntosPorPeriodo), etiqueta),
+    ...alertasAsuntosRecurrentes(unidad.ref, detectarAsuntosRecurrentes(asuntosPorPeriodo), etiquetaReferencia),
   );
 
   return alertas;
@@ -461,29 +642,60 @@ const construirDataset = async (filtros: FiltrosDashboard): Promise<Dataset> => 
   const error = validarJerarquia(filtros, catalogo);
   if (error) throw new ErrorDashboard(error);
 
-  const periodo: Periodo = { anio: filtros.anio, trimestre: filtros.trimestre };
-  const comparacion = periodoComparacion(periodo, filtros.comparacion);
+  const seleccionado: Periodo = { anio: filtros.anio, trimestre: filtros.trimestre };
+  const agrupacion = filtros.agrupacion ?? "TRIMESTRE";
+  const esAgrupado = agrupacion !== "TRIMESTRE";
+  const agrupado = periodoAgrupado(seleccionado, agrupacion);
+  const agrupadoComparacion = comparacionAgrupada(agrupado, filtros.comparacion);
+  if (!agrupadoComparacion) {
+    throw new ErrorDashboard("El modo de comparación no es válido para la agrupación seleccionada.");
+  }
+  const ultimo = (lista: Periodo[]) => lista[lista.length - 1];
+  // Trimestre de referencia del histórico: el último del periodo que ya comenzó (en un periodo
+  // futuro, su primer trimestre). En TRIMESTRE, el seleccionado.
+  const periodo: Periodo = esAgrupado
+    ? ultimo(agrupado.trimestres.filter((p) => trimestreIniciado(p))) ?? agrupado.trimestres[0]
+    : seleccionado;
+  const comparacion = esAgrupado
+    ? ultimo(agrupadoComparacion.trimestres)
+    : agrupadoComparacion.trimestres[0];
   const historico = periodosHistorico(periodo, DASHBOARD_SUPERVISION_CONFIG.trimestresHistorico)
     .filter((p) => fechaFinExclusivaPeriodo(p) > DASHBOARD_SUPERVISION_CONFIG.inicioCobertura);
-  const inicio = [historico[0] ?? periodo, comparacion].sort(compararPeriodos)[0];
+  const inicio = [
+    historico[0] ?? periodo,
+    agrupadoComparacion.trimestres[0],
+    // Asuntos resueltos de cada trimestre del periodo: necesitan el trimestre anterior.
+    ...(esAgrupado ? [periodoAnterior(agrupado.trimestres[0])] : []),
+  ].sort(compararPeriodos)[0];
+  const finExclusivo = esAgrupado ? fechaFinExclusivaAgrupado(agrupado) : fechaFinExclusivaPeriodo(periodo);
+  const trimestresEntrega = esAgrupado
+    ? agrupado.trimestres.filter((p) => trimestreCubierto(p) && trimestreIniciado(p))
+    : [periodo];
 
   const unidades = unidadesEnAlcance(filtros, catalogo);
   const idsObreros = [...new Set(unidades.flatMap((u) => u.obreros))];
 
   const [informes, usuarios, sinAmbito] = await Promise.all([
-    consultas.obtenerInformes(idsObreros, fechaInicioPeriodo(inicio), fechaFinExclusivaPeriodo(periodo),
+    consultas.obtenerInformes(idsObreros, fechaInicioPeriodo(inicio), finExclusivo,
       unidades.map((u) => ({ tipo: u.ref.tipo, id: u.ref.id }))),
     consultas.obtenerUsuarios(idsObreros),
-    consultas.obtenerInformesSinAmbito(fechaInicioPeriodo(inicio), fechaFinExclusivaPeriodo(periodo)),
+    consultas.obtenerInformesSinAmbito(fechaInicioPeriodo(inicio), finExclusivo),
   ]);
   const contarSinAmbito = (p: Periodo) =>
     sinAmbito.find((fila) => fila.periodo === fechaInicioPeriodo(p))?.cantidad ?? 0;
+  const sumarSinAmbito = (lista: Periodo[]) => lista.reduce((total, p) => total + contarSinAmbito(p), 0);
+  const sinAmbitoPorTrimestre = new Map<string, number>();
+  for (const p of [...historico, ...agrupado.trimestres, ...agrupadoComparacion.trimestres]) {
+    sinAmbitoPorTrimestre.set(clavePeriodo(p), contarSinAmbito(p));
+  }
   const integridad = {
-    informesSinAmbitoPeriodo: contarSinAmbito(periodo),
-    informesSinAmbitoComparacion: contarSinAmbito(comparacion),
-    informesSinAmbitoHistorico: historico.reduce((total, p) => total + contarSinAmbito(p), 0),
+    informesSinAmbitoPeriodo: sumarSinAmbito(agrupado.trimestres),
+    informesSinAmbitoComparacion: sumarSinAmbito(agrupadoComparacion.trimestres),
+    informesSinAmbitoHistorico: sumarSinAmbito(historico),
   };
-  const temporal = coberturaTemporal(periodo, comparacion, DASHBOARD_SUPERVISION_CONFIG.inicioCobertura);
+  const temporal = esAgrupado
+    ? coberturaTemporal(agrupado, agrupadoComparacion, DASHBOARD_SUPERVISION_CONFIG.inicioCobertura)
+    : coberturaTemporal(periodo, comparacion, DASHBOARD_SUPERVISION_CONFIG.inicioCobertura);
   if (temporal.comparable &&
     (integridad.informesSinAmbitoPeriodo || integridad.informesSinAmbitoComparacion)) {
     temporal.comparable = false;
@@ -517,6 +729,13 @@ const construirDataset = async (filtros: FiltrosDashboard): Promise<Dataset> => 
     filtros,
     periodo,
     comparacion,
+    esAgrupado,
+    agrupado,
+    agrupadoComparacion,
+    trimestres: agrupado.trimestres,
+    trimestresComparacion: agrupadoComparacion.trimestres,
+    trimestresEntrega,
+    sinAmbitoPorTrimestre,
     historico,
     unidades,
     usuarios: new Map(usuarios.map((u) => [u.id, u])),
@@ -529,9 +748,9 @@ const construirDataset = async (filtros: FiltrosDashboard): Promise<Dataset> => 
     actividades,
     contexto: {
       filtros,
-      periodo: periodoDTO(periodo),
-      periodoComparacion: periodoDTO(comparacion),
-      descripcionComparacion: descripcionComparacion(filtros.comparacion, comparacion),
+      periodo: periodoContextoDTO(agrupado),
+      periodoComparacion: periodoContextoDTO(agrupadoComparacion),
+      descripcionComparacion: descripcionComparacionAgrupada(filtros.comparacion, agrupadoComparacion),
       generadoEn: new Date().toISOString(),
       integridad,
       coberturaTemporal: temporal,
@@ -566,9 +785,10 @@ export const obtenerListadoInformes = async (
     (unidad) => filtros.campo_id === null || unidad.ref.tipo === "CAMPO",
   );
   const usuarios = [...new Set(unidades.flatMap((unidad) => unidad.obreros))];
+  const agrupado = periodoAgrupado(filtros, filtros.agrupacion ?? "TRIMESTRE");
   const resultado = await consultas.obtenerListadoInformes(
-    fechaInicioPeriodo(filtros),
-    fechaFinExclusivaPeriodo(filtros),
+    fechaInicioAgrupado(agrupado),
+    fechaFinExclusivaAgrupado(agrupado),
     consulta.busqueda ?? "",
     consulta.pagina ?? 1,
     Math.min(
@@ -624,8 +844,9 @@ const conjuntosComparables = (
     return { actual: crearAgregado(), anterior: crearAgregado(), unidadesComparadas };
   }
   for (const unidad of unidades) {
-    const actual = informesDe(ds, unidad, ds.periodo).filter((i) => i.estado === "Cerrado");
-    const anterior = informesDe(ds, unidad, ds.comparacion).filter((i) => i.estado === "Cerrado");
+    // En SEMESTRE y ANIO la unidad debe tener informe cerrado en cada trimestre de ambos periodos.
+    const actual = cerradosCompletos(ds, unidad, ds.trimestres) ?? [];
+    const anterior = cerradosCompletos(ds, unidad, ds.trimestresComparacion) ?? [];
     if (actual.length && anterior.length) {
       if (extraer && (extraer(agregadoDeInformes(ds, actual)) === null ||
         extraer(agregadoDeInformes(ds, anterior)) === null)) continue;
@@ -644,6 +865,10 @@ const conjuntosComparables = (
 
 const informesPeriodo = (ds: Dataset, unidades: Unidad[], periodo: Periodo) =>
   unidades.flatMap((u) => informesDe(ds, u, periodo));
+
+/** Informes de las unidades en todos los trimestres del periodo seleccionado. */
+const informesDelPeriodo = (ds: Dataset, unidades: Unidad[]) =>
+  unidades.flatMap((u) => informesEn(ds, u, ds.trimestres));
 
 const construirIndicadores = (
   ds: Dataset,
@@ -717,8 +942,8 @@ const variacionesUnidad = (
   unidad: (typeof ds.unidades)[number],
   claves: string[],
 ): Record<string, Variacion> => {
-  const actual = agregadoCerrado(ds, unidad, ds.periodo);
-  const anterior = agregadoCerrado(ds, unidad, ds.comparacion);
+  const actual = agregadoCerradoPeriodo(ds, unidad, ds.trimestres);
+  const anterior = agregadoCerradoPeriodo(ds, unidad, ds.trimestresComparacion);
   const resultado: Record<string, Variacion> = {};
   for (const clave of claves) {
     const indicador = INDICADORES_POR_CLAVE.get(clave)!;
@@ -739,51 +964,36 @@ const todasLasAlertas = (ds: Dataset) =>
       .flatMap((u) => ds.alertasPorUnidad.get(u.clave) ?? []),
   );
 
-/** Estado del informe trimestral de las Congregaciones Ciudad, agrupado por país (orden alfabético). */
+/**
+ * Estado del informe de las Congregaciones Ciudad, agrupado por país (orden alfabético). En
+ * SEMESTRE y ANIO los conteos de entrega son informes (ciudad con obrero × trimestre de entrega);
+ * `total` y `sinObrero` siguen contando ciudades.
+ */
 const construirEntregaPorPais = (ds: Dataset): EntregaPaisDTO[] => {
-  const grupos = new Map<string, EntregaPaisDTO>();
+  const grupos = new Map<string, { pais_id: number | null; pais: string; ciudades: Unidad[] }>();
   for (const unidad of unidadesInformantes(ds.unidades)) {
     const clave = String(unidad.ref.pais_id ?? "sin-pais");
     let grupo = grupos.get(clave);
     if (!grupo) {
-      grupo = {
-        pais_id: unidad.ref.pais_id,
-        pais: unidad.ref.pais ?? "Sin país",
-        total: 0,
-        entregados: 0,
-        enElaboracion: 0,
-        pendientes: 0,
-        sinObrero: 0,
-        porcentajeConInforme: null,
-      };
+      grupo = { pais_id: unidad.ref.pais_id, pais: unidad.ref.pais ?? "Sin país", ciudades: [] };
       grupos.set(clave, grupo);
     }
-    grupo.total++;
-    switch (estadoUnidad(ds, unidad)) {
-      case "ENTREGADO":
-        grupo.entregados++;
-        break;
-      case "EN_ELABORACION":
-        grupo.enElaboracion++;
-        break;
-      case "PENDIENTE":
-        grupo.pendientes++;
-        break;
-      default:
-        grupo.sinObrero++;
-    }
+    grupo.ciudades.push(unidad);
   }
 
   return [...grupos.values()]
     .map((g) => {
-      const esperadas = g.total - g.sinObrero;
+      const conteo = contarEntrega(ds, g.ciudades, ds.trimestresEntrega);
       return {
-        ...g,
-        porcentajeConInforme:
-          esperadas > 0 && !ds.contexto.coberturaTemporal.sinCobertura &&
-          !ds.contexto.integridad.informesSinAmbitoPeriodo
-            ? Math.round(((g.entregados + g.enElaboracion) / esperadas) * 1000) / 10
-            : null,
+        pais_id: g.pais_id,
+        pais: g.pais,
+        total: conteo.ciudades,
+        entregados: conteo.entregados,
+        enElaboracion: conteo.enElaboracion,
+        pendientes: conteo.pendientes,
+        sinObrero: conteo.sinObrero,
+        porcentajeConInforme: porcentajeEntrega(ds, conteo.entregados + conteo.enElaboracion, conteo.esperados),
+        informesEsperados: conteo.esperados,
       };
     })
     .sort((a, b) => a.pais.localeCompare(b.pais, "es"));
@@ -804,6 +1014,15 @@ export const obtenerFiltrosDisponibles = async (): Promise<FiltrosDisponiblesDTO
     anios,
     trimestres: [1, 2, 3, 4].map((t) => ({ valor: t, etiqueta: `Q${t}` })),
     comparaciones: MODOS_COMPARACION,
+    agrupaciones: AGRUPACIONES.map((a) => ({
+      valor: a.valor,
+      etiqueta: a.etiqueta,
+      comparaciones: COMPARACIONES_POR_AGRUPACION[a.valor],
+    })),
+    semestres: [
+      { valor: 1, etiqueta: "S1", trimestres: [1, 2] },
+      { valor: 2, etiqueta: "S2", trimestres: [3, 4] },
+    ],
     paises: catalogo.listaPaises.map((p) => ({ id: p.id, nombre: p.nombre })),
     congregaciones: catalogo.listaCongregaciones.map((c) => ({
       id: c.id,
@@ -827,12 +1046,9 @@ export const obtenerFiltrosDisponibles = async (): Promise<FiltrosDisponiblesDTO
 export const obtenerResumen = async (filtros: FiltrosDashboard): Promise<ResumenDTO> => {
   const ds = await obtenerDataset(filtros);
   const ciudades = unidadesInformantes(ds.unidades);
-  const estados = ciudades.map((u) => estadoUnidad(ds, u));
-  const contar = (estado: EstadoEntrega) => estados.filter((e) => e === estado).length;
-  const conObrero = ciudades.length - contar("SIN_OBRERO");
-  const conInforme = contar("ENTREGADO") + contar("EN_ELABORACION");
+  const entrega = contarEntrega(ds, ciudades, ds.trimestresEntrega);
 
-  const total = agregadoDeInformes(ds, informesPeriodo(ds, ciudades, ds.periodo));
+  const total = agregadoDeInformes(ds, informesDelPeriodo(ds, ciudades));
   const { unidadesComparadas } = conjuntosComparables(ds, ciudades);
   const alertas = todasLasAlertas(ds);
   const unidadesContadas = ds.unidades.filter(cuentaEnEstadisticas);
@@ -852,21 +1068,20 @@ export const obtenerResumen = async (filtros: FiltrosDashboard): Promise<Resumen
         CONGREGACION: unidadesContadas.filter((u) => u.ref.tipo === "CONGREGACION").length,
         CAMPO: unidadesContadas.filter((u) => u.ref.tipo === "CAMPO").length,
       },
-      conObrero,
-      entregados: contar("ENTREGADO"),
-      enElaboracion: contar("EN_ELABORACION"),
-      pendientes: contar("PENDIENTE"),
-      sinObrero: contar("SIN_OBRERO"),
-      porcentajeConInforme:
-        conObrero > 0 && !ds.contexto.coberturaTemporal.sinCobertura &&
-        !ds.contexto.integridad.informesSinAmbitoPeriodo
-          ? Math.round((conInforme / conObrero) * 1000) / 10 : null,
-      porcentajeEntregado:
-        conObrero > 0 && !ds.contexto.coberturaTemporal.sinCobertura &&
-        !ds.contexto.integridad.informesSinAmbitoPeriodo
-          ? Math.round((contar("ENTREGADO") / conObrero) * 1000) / 10 : null,
+      conObrero: entrega.conObrero,
+      entregados: entrega.entregados,
+      enElaboracion: entrega.enElaboracion,
+      pendientes: entrega.pendientes,
+      sinObrero: entrega.sinObrero,
+      porcentajeConInforme: porcentajeEntrega(ds, entrega.entregados + entrega.enElaboracion, entrega.esperados),
+      porcentajeEntregado: porcentajeEntrega(ds, entrega.entregados, entrega.esperados),
       informesPeriodo: total.informes,
       unidadesComparadas,
+      informesEsperados: entrega.esperados,
+      trimestresEntrega: ds.trimestresEntrega.length,
+      entregadosManualmente: entrega.entregadosManualmente,
+      cerradosAutomaticamente: entrega.cerradosAutomaticamente,
+      cerradosSinDato: entrega.cerradosSinDato,
     },
     indicadores: construirIndicadores(ds, total, ciudades),
     asistenciaPorServicio: construirAsistenciaPorServicio(ds, total, ciudades),
@@ -908,6 +1123,32 @@ export const obtenerResumen = async (filtros: FiltrosDashboard): Promise<Resumen
   };
 };
 
+/**
+ * Entrega de informes por trimestre del histórico, sobre las Congregaciones Ciudad con obrero del
+ * alcance. Sin cobertura, sin haber comenzado o con informes sin ámbito, los conteos son `null`.
+ */
+const construirEntregaPorPeriodo = (ds: Dataset, ciudades: Unidad[]): EntregaPeriodoDTO[] =>
+  ds.historico.map((p) => {
+    const base = { periodo: clavePeriodo(p), etiqueta: etiquetaPeriodo(p), anio: p.anio, trimestre: p.trimestre };
+    if (!trimestreCubierto(p) || !trimestreIniciado(p) || sinAmbitoEn(ds, p) > 0) {
+      return {
+        ...base, esperadas: null, entregados: null, enElaboracion: null, pendientes: null,
+        entregadosManualmente: null, cerradosAutomaticamente: null, cerradosSinDato: null,
+      };
+    }
+    const conteo = contarEntrega(ds, ciudades, [p]);
+    return {
+      ...base,
+      esperadas: conteo.esperados,
+      entregados: conteo.entregados,
+      enElaboracion: conteo.enElaboracion,
+      pendientes: conteo.pendientes,
+      entregadosManualmente: conteo.entregadosManualmente,
+      cerradosAutomaticamente: conteo.cerradosAutomaticamente,
+      cerradosSinDato: conteo.cerradosSinDato,
+    };
+  });
+
 export const obtenerTendencias = async (filtros: FiltrosDashboard): Promise<TendenciasDTO> => {
   const ds = await obtenerDataset(filtros);
   const ciudades = unidadesInformantes(ds.unidades);
@@ -945,6 +1186,7 @@ export const obtenerTendencias = async (filtros: FiltrosDashboard): Promise<Tend
       valor: agregados[i].informes,
     })),
     series: construirSeries(ds, agregados),
+    entregaPorPeriodo: construirEntregaPorPeriodo(ds, ciudades),
     seriesMensuales: [
       { clave: "asistenciaMensual", etiqueta: "Asistencia acumulada a servicios (no personas únicas)", formato: "ENTERO",
         puntos: meses.map((mes) => ({ periodo: mes, valor: porMes.get(mes)?.asistencia ?? null })) },
@@ -1013,7 +1255,7 @@ export const obtenerUnidades = async (
     obreros: nombreObreros(unidad, ds.usuarios),
     obrerosIds: [...unidad.obreros],
     estadoEntrega: estadoUnidad(ds, unidad),
-    informes: agregadoUnidad(ds, unidad, ds.periodo).informes,
+    informes: agregadoDeInformes(ds, informesEn(ds, unidad, ds.trimestres)).informes,
     indicadores: variacionesUnidad(ds, unidad, INDICADORES_TABLA),
     alertas: ds.alertasPorUnidad.get(unidad.clave)?.length ?? 0,
   }));
@@ -1119,8 +1361,10 @@ export const obtenerDetalleUnidad = async (
     }
     return [...informes.values()];
   };
-  const total = agregadoDeInformes(ds, informesDeCiudades(ds.periodo));
-  const informesActuales = informesDeCiudades(ds.periodo);
+  const informesActuales = [...new Map(
+    ds.trimestres.flatMap((p) => informesDeCiudades(p)).map((i) => [i.id, i] as const),
+  ).values()];
+  const total = agregadoDeInformes(ds, informesActuales);
   const idsActuales = [...new Set(informesActuales.map((i) => i.id))];
 
   const [logros, metas] = await Promise.all([
@@ -1211,7 +1455,6 @@ const FILTROS_SOLO: FiltroSoloObservaciones[] = ["ATENCION", "FAVORABLE", "TODAS
 
 /** Observaciones de una Congregación Ciudad, a partir del dataset en caché. */
 const observacionesUnidad = (ds: Dataset, unidad: Unidad): ObservacionesCongregacion => {
-  const informesActuales = informesDe(ds, unidad, ds.periodo);
   // Asuntos resueltos: siempre respecto al trimestre inmediatamente anterior, con ambos
   // informes cerrados. Los informes previos al inicio de cobertura no están en el dataset.
   const asuntosCerrados = (periodo: Periodo) => {
@@ -1220,21 +1463,47 @@ const observacionesUnidad = (ds: Dataset, unidad: Unidad): ObservacionesCongrega
       ? cerrados.flatMap((i) => (ds.asuntos.get(i.id) ?? []).map((a) => a.asunto))
       : null;
   };
-  return calcularObservaciones({
-    periodo: ds.periodo,
-    sinCobertura: ds.contexto.coberturaTemporal.sinCobertura,
-    sinAmbitoPeriodo: ds.contexto.integridad.informesSinAmbitoPeriodo > 0,
-    alertas: ds.alertasPorUnidad.get(unidad.clave) ?? [],
-    informes: informesActuales.map((i) => ({
-      estado: i.estado,
-      fecha_cierre: i.fecha_cierre ?? null,
-      usuario_cierre_id: i.usuario_cierre_id ?? null,
-    })),
-    cerrado: agregadoCerrado(ds, unidad, ds.periodo),
-    metasCumplidas: informesActuales.flatMap((i) => ds.metasCumplidas.get(i.id) ?? []),
-    asuntosAnterior: asuntosCerrados(periodoAnterior(ds.periodo)),
-    asuntosActual: asuntosCerrados(ds.periodo),
-  });
+  const delTrimestre = (periodo: Periodo, alertas: AlertaDTO[], sinAmbitoPeriodo: boolean) => {
+    const informesActuales = informesDe(ds, unidad, periodo);
+    return calcularObservaciones({
+      periodo,
+      sinCobertura: ds.contexto.coberturaTemporal.sinCobertura,
+      sinAmbitoPeriodo,
+      alertas,
+      informes: informesActuales.map((i) => ({
+        estado: i.estado,
+        fecha_cierre: i.fecha_cierre ?? null,
+        usuario_cierre_id: i.usuario_cierre_id ?? null,
+      })),
+      cerrado: agregadoCerrado(ds, unidad, periodo),
+      metasCumplidas: informesActuales.flatMap((i) => ds.metasCumplidas.get(i.id) ?? []),
+      asuntosAnterior: asuntosCerrados(periodoAnterior(periodo)),
+      asuntosActual: asuntosCerrados(periodo),
+    });
+  };
+  const alertas = ds.alertasPorUnidad.get(unidad.clave) ?? [];
+  if (!ds.esAgrupado) {
+    return delTrimestre(ds.periodo, alertas, ds.contexto.integridad.informesSinAmbitoPeriodo > 0);
+  }
+
+  // SEMESTRE y ANIO: los hechos del informe (entrega, secciones, metas, asuntos) se observan en
+  // cada trimestre de entrega con su etiqueta; las alertas del periodo se añaden una sola vez.
+  if (ds.contexto.coberturaTemporal.sinCobertura) return { favorables: [], atencion: [] };
+  return combinarObservaciones([
+    ...ds.trimestresEntrega.map((p) => delTrimestre(p, [], sinAmbitoEn(ds, p) > 0)),
+    calcularObservaciones({
+      periodo: ds.periodo,
+      sinCobertura: false,
+      // Solo interesan las alertas: sin informes ni agregado no se afirma ningún hecho.
+      sinAmbitoPeriodo: true,
+      alertas,
+      informes: [],
+      cerrado: crearAgregado(),
+      metasCumplidas: [],
+      asuntosAnterior: null,
+      asuntosActual: null,
+    }),
+  ]);
 };
 
 /**

@@ -188,6 +188,19 @@ export const calcularObservaciones = (datos: DatosObservaciones): ObservacionesC
   };
 };
 
+/**
+ * Une las observaciones de varios cálculos (en SEMESTRE y ANIO, uno por trimestre del periodo más
+ * el de las alertas del periodo) conservando el orden de presentación de cada lista.
+ */
+export const combinarObservaciones = (lista: ObservacionesCongregacion[]): ObservacionesCongregacion => {
+  const orden = <C extends ClaveObservacion>(claves: C[]) =>
+    (a: ObservacionDTO<C>, b: ObservacionDTO<C>) => claves.indexOf(a.clave) - claves.indexOf(b.clave);
+  return {
+    favorables: lista.flatMap((o) => o.favorables).sort(orden(CLAVES_FAVORABLES)),
+    atencion: lista.flatMap((o) => o.atencion).sort(orden(CLAVES_ATENCION)),
+  };
+};
+
 export const crearConteo = (): ConteoEstadoCongregacionesDTO => ({
   congregaciones: 0,
   conAtencion: 0,
