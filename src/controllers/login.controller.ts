@@ -44,6 +44,15 @@ import {
   obtenerPermisosDeUsuario,
 } from "../services/autorizacion/permisos";
 import { leerIdiomaPreferido } from "../services/preferenciasUsuario";
+import {
+  cerrarSesionPorAdministracion,
+  condicionSesiones,
+  contarSesiones,
+  contarSesionesFiltradas,
+  leerFiltrosSesiones,
+  leerPaginacionSesiones,
+} from "../services/sesionesActivas";
+import { GRUPO, tieneAlgunPermiso } from "../services/autorizacion/permisos";
 
 const { verificarLink, jwtSecretReset, imagenEmail, urlCmarLive, ip } =
   config[process.env.NODE_ENV || "development"];
@@ -1293,17 +1302,36 @@ export const checkSession = async (req: CustomRequest, res: Response) => {
  *
  * GET /api/login/active-sessions
  */
-export const getActiveSessions = async (req: Request, res: Response) => {
+export const getActiveSessions = async (req: CustomRequest, res: Response) => {
   try {
-    const stats = await getActiveSessionsWithUserInfo();
+    // Los contadores son reales (COUNT sobre la tabla), no el tamaño de la página.
+    const conteo = await contarSesiones();
+
+    // El detalle (nombres, correos, IP, ubicación) es solo para la administración de
+    // multimedia. El resto de sesiones recibe únicamente los números: la pantalla de
+    // inicio los usa para mostrar cuántas personas están conectadas.
+    const contexto = await obtenerContextoAutorizacion(req);
+    if (!tieneAlgunPermiso(contexto, GRUPO.ADMIN_MULTIMEDIA)) {
+      return res.json({ ok: true, ...conteo, sessions: [] });
+    }
+
+    const consulta = req.query as Record<string, unknown>;
+    const { limit, offset } = leerPaginacionSesiones(consulta);
+    const filtros = leerFiltrosSesiones(consulta);
+    const ahora = new Date();
+    const [stats, totalFiltrado] = await Promise.all([
+      getActiveSessionsWithUserInfo(limit, offset, condicionSesiones(filtros, ahora)),
+      contarSesionesFiltradas(filtros, ahora),
+    ]);
 
     return res.json({
       ok: true,
-      totalSessions: stats.totalSessions,
-      currentlyActiveSessions: stats.currentlyActiveSessions,
-      activeNormalSessions: stats.activeNormalSessions,
-      activeQrSessions: stats.activeQrSessions,
-      inactiveSessions: stats.inactiveSessions,
+      ...conteo,
+      // Total de sesiones que cumplen los filtros `tipo` y `estado` (base de la paginación).
+      totalFiltrado,
+      filtros,
+      limit,
+      offset,
       sessions: stats.sessions,
     });
   } catch (error) {
@@ -1800,6 +1828,47 @@ export const getActiveQrSessions = async (req: Request, res: Response) => {
  * Body: { sessionId: string }
  * Header: x-token (JWT válido del administrador u operador)
  */
+/**
+ * POST /api/login/close-session  (administración de multimedia)
+ *
+ * Cierra una sesión abierta, NORMAL o QR, por su sessionId. La persona afectada verá el
+ * aviso de sesión cerrada en su siguiente petición.
+ */
+export const closeSessionByAdmin = async (req: CustomRequest, res: Response) => {
+  const sessionId = String(req.body?.sessionId ?? "").trim();
+  if (!sessionId) {
+    return res.status(400).json({
+      ok: false,
+      code: "INVALID_REQUEST",
+      msg: "Se requiere el identificador de la sesión a cerrar.",
+    });
+  }
+
+  try {
+    const resultado = await cerrarSesionPorAdministracion(sessionId, req.sessionId);
+    if (resultado === "ES_LA_PROPIA") {
+      return res.status(400).json({
+        ok: false,
+        code: "ES_LA_PROPIA_SESION",
+        msg: "Para cerrar su propia sesión use la opción Cerrar sesión.",
+      });
+    }
+    if (resultado === "NO_ENCONTRADA") {
+      return res.status(404).json({
+        ok: false,
+        code: "SESSION_NOT_FOUND",
+        msg: "La sesión ya no está activa.",
+      });
+    }
+
+    console.info(`Sesión cerrada por administración. Usuario que la cerró: ${req.id}`);
+    return res.json({ ok: true, msg: "La sesión se cerró correctamente." });
+  } catch (error) {
+    console.error("Error al cerrar la sesión:", (error as Error)?.message);
+    return res.status(500).json({ ok: false, msg: "No fue posible cerrar la sesión." });
+  }
+};
+
 export const logoutQrSession = async (req: CustomRequest, res: Response) => {
   try {
     const { sessionId: targetSessionId } = req.body;

@@ -5,6 +5,12 @@ import Congregacion from "../models/congregacion.model";
 import Campo from "../models/campo.model";
 import { CustomRequest } from "../middlewares/validar-jwt";
 import { obtenerAmbitoCenso } from "../services/autorizacion/ambito";
+import {
+  contarCensoPorEstado,
+  leerEstadoCenso,
+  prepararListaCenso,
+  seIndicoEstadoCenso,
+} from "../services/censoEstado";
 
 // Path /ayudante?idUsuario
 
@@ -20,6 +26,8 @@ export const getUsuariosRegistradosPorElUsuario = async (
       ambito.global && Number.isInteger(solicitado) && solicitado > 0
         ? solicitado
         : ambito.usuarioId;
+    const filtraPorEstado = seIndicoEstadoCenso(req.query.estado);
+    const estadoCenso = leerEstadoCenso(req.query.estado);
 
     // Validar si idusuario es un número válido
     if (!idUsuario || isNaN(idUsuario)) {
@@ -70,13 +78,17 @@ export const getUsuariosRegistradosPorElUsuario = async (
       ],
       where: {
         idUsuarioQueRegistra: idUsuario,
+        // Sin `?estado=` se conserva el comportamiento anterior: todos los que registró.
+        ...(filtraPorEstado ? { estado: estadoCenso } : {}),
       },
     });
 
     return res.json({
       ok: true,
-      usuarios: rows,
+      usuarios: filtraPorEstado ? await prepararListaCenso(rows, estadoCenso) : rows,
       totalUsuarios: count,
+      ...(filtraPorEstado ? { estado: estadoCenso } : {}),
+      resumen: await contarCensoPorEstado({ idUsuarioQueRegistra: idUsuario }),
       msg: `Usuarios registrados`,
     });
   } catch (error) {

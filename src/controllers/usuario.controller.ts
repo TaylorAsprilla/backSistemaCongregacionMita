@@ -53,9 +53,17 @@ import {
   obtenerIdPermisoAdministrador,
   obtenerPermisosDeUsuario,
 } from "../services/autorizacion/permisos";
+import {
+  contarCensoPorEstado,
+  leerEstadoCenso,
+  prepararListaCenso,
+} from "../services/censoEstado";
 
 const environment = config[process.env.NODE_ENV || "development"];
 const imagenEmail = environment.imagenEmail;
+
+/** Estados desde los que un feligrés puede volver a ACTIVO. */
+export const ESTADOS_REACTIVABLES = [ESTADO_USUARIO_ENUM.ELIMINADO, ESTADO_USUARIO_ENUM.TRANSCENDIO];
 
 /** Tope de registros por página en `/usuarios/completo` (cada fila trae 18 relaciones). */
 const LIMITE_MAXIMO_USUARIOS_COMPLETO = 500;
@@ -176,6 +184,8 @@ const leerPaginacion = (query: Request["query"]) => {
 
 export const getUsuarios = async (req: Request, res: Response) => {
   try {
+    // `?estado=TRANSCENDIO` devuelve la sección de feligreses que transcendieron.
+    const estadoCenso = leerEstadoCenso(req.query.estado);
     // Obtener todos los usuarios asociados a esta congregación
     const { count, rows } = await Usuario.findAndCountAll({
       distinct: true,
@@ -236,15 +246,18 @@ export const getUsuarios = async (req: Request, res: Response) => {
         },
       ],
       where: {
-        estado: ESTADO_USUARIO_ENUM.ACTIVO,
+        estado: estadoCenso,
       },
     });
 
     // Enviar respuesta al cliente
     res.json({
       ok: true,
-      usuarios: rows,
+      usuarios: await prepararListaCenso(rows, estadoCenso),
       totalUsuarios: count,
+      estado: estadoCenso,
+      // Activos y transcendidos del mismo censo, siempre por separado.
+      resumen: await contarCensoPorEstado(),
       msg: "Usuarios registrados con paginación",
     });
   } catch (error) {
@@ -590,6 +603,8 @@ export const getUsuariosCompleto = async (req: CustomRequest, res: Response) => 
             }
           : {}),
       },
+      // Estadística del mismo ámbito: activos actualmente y transcendidos, por separado.
+      resumen: await contarCensoPorEstado(whereCondition.id ? { id: whereCondition.id } : {}),
       msg: "Usuarios con información completa obtenidos exitosamente",
     });
   } catch (error) {
@@ -1717,7 +1732,7 @@ const cambiarEstadoUsuario = async (
   idUsuarioActual: number,
   estado: ESTADO_USUARIO_ENUM,
   accion: AUDITORIAUSUARIO_ENUM,
-  soloDesde?: ESTADO_USUARIO_ENUM,
+  soloDesde?: ESTADO_USUARIO_ENUM[],
 ) =>
   db.transaction(async (transaction) => {
     const usuario = await Usuario.findByPk(usuarioId, {
@@ -1725,7 +1740,7 @@ const cambiarEstadoUsuario = async (
       transaction,
     });
     if (!usuario) return { usuario: null, cambiado: false };
-    if (soloDesde && usuario.getDataValue("estado") !== soloDesde) {
+    if (soloDesde && !soloDesde.includes(usuario.getDataValue("estado"))) {
       return { usuario, cambiado: false };
     }
 
@@ -1855,7 +1870,8 @@ export const activarUsuario = async (req: CustomRequest, res: Response) => {
       Number(req.id),
       ESTADO_USUARIO_ENUM.ACTIVO,
       AUDITORIAUSUARIO_ENUM.ACTIVACION,
-      ESTADO_USUARIO_ENUM.ELIMINADO,
+      // Se reactiva a un feligrés eliminado o a uno marcado como transcendido por error.
+      ESTADOS_REACTIVABLES,
     );
     if (!usuario) {
       return res.status(404).json({ ok: false, msg: `No existe un usuario con el id ${id}` });

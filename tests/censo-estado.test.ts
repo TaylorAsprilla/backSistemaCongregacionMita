@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import AuditoriaUsuario from "../src/models/auditoriaUsuario.model";
+import Usuario from "../src/models/usuario.model";
+import {
+  agregarFechaTranscendio,
+  armarResumenCenso,
+  contarCensoPorEstado,
+  leerEstadoCenso,
+  prepararListaCenso,
+  seIndicoEstadoCenso,
+} from "../src/services/censoEstado";
+
+const fila = (datos: Record<string, unknown>) => ({ toJSON: () => ({ ...datos }) });
+
+test("solo TRANSCENDIO abre la sección de transcendidos; el resto es el censo de activos", () => {
+  assert.equal(leerEstadoCenso("TRANSCENDIO"), "TRANSCENDIO");
+  assert.equal(leerEstadoCenso(" transcendio "), "TRANSCENDIO");
+  assert.equal(leerEstadoCenso(undefined), "ACTIVO");
+  assert.equal(leerEstadoCenso("ELIMINADO"), "ACTIVO", "no se pueden listar otros estados");
+  assert.equal(leerEstadoCenso("ACTIVO"), "ACTIVO");
+  assert.equal(seIndicoEstadoCenso(undefined), false);
+  assert.equal(seIndicoEstadoCenso("ACTIVO"), true);
+});
+
+test("el resumen separa activos y transcendidos, y vale cero cuando no hay", () => {
+  assert.deepEqual(
+    armarResumenCenso([
+      { estado: "ACTIVO", total: "120" },
+      { estado: "TRANSCENDIO", total: 7 },
+    ]),
+    { activos: 120, transcendieron: 7 },
+  );
+  assert.deepEqual(armarResumenCenso([]), { activos: 0, transcendieron: 0 });
+});
+
+test("el conteo respeta el ámbito y solo considera activos y transcendidos", async (t) => {
+  let consulta: any;
+  t.mock.method(Usuario, "findAll", async (opciones: any) => {
+    consulta = opciones;
+    return [{ estado: "ACTIVO", total: 3 }];
+  });
+  const resumen = await contarCensoPorEstado({ idUsuarioQueRegistra: 9 });
+
+  assert.deepEqual(resumen, { activos: 3, transcendieron: 0 });
+  assert.equal(consulta.where.idUsuarioQueRegistra, 9);
+  const [operador] = Object.getOwnPropertySymbols(consulta.where.estado);
+  assert.deepEqual(consulta.where.estado[operador], ["ACTIVO", "TRANSCENDIO"]);
+  assert.deepEqual(consulta.group, ["estado"]);
+});
+
+test("la sección de transcendidos trae la fecha en que se registró; null si no hay auditoría", async (t) => {
+  t.mock.method(AuditoriaUsuario, "findAll", async () => [
+    { usuario_id: 5, fecha: "2026-03-10T12:00:00.000Z" },
+  ]);
+  const lista = await agregarFechaTranscendio([fila({ id: 5, primerNombre: "Ana" }), fila({ id: 6 })]);
+
+  assert.equal(lista[0].fechaTranscendio, "2026-03-10T12:00:00.000Z");
+  assert.equal(lista[0].primerNombre, "Ana");
+  assert.equal(lista[1].fechaTranscendio, null);
+});
+
+test("el censo de activos no consulta la auditoría", async (t) => {
+  const auditoria = t.mock.method(AuditoriaUsuario, "findAll", async () => []);
+  const activos = [fila({ id: 1 })];
+  assert.equal(await prepararListaCenso(activos, "ACTIVO" as any), activos);
+  assert.equal(auditoria.mock.callCount(), 0);
+
+  await prepararListaCenso(activos, "TRANSCENDIO" as any);
+  assert.equal(auditoria.mock.callCount(), 1);
+  assert.deepEqual(await agregarFechaTranscendio([]), []);
+});

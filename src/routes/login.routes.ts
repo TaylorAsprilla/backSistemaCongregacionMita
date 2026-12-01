@@ -21,6 +21,7 @@ import {
   getActiveSessionsByType,
   getActiveQrSessions,
   logoutQrSession,
+  closeSessionByAdmin,
 } from "../controllers/login.controller";
 
 import validarCampos from "../middlewares/validar-campos";
@@ -50,13 +51,19 @@ router.get("/renew", validarJWT, renewToken);
 router.get("/check-session", validarJWT, checkSession);
 
 // Get Active Sessions - Limitar a 50 requests/min para evitar respuestas grandes
-router.get("/active-sessions", permissiveRateLimiter, getActiveSessions);
+// Exige sesión. El detalle solo lo recibe la administración de multimedia; el resto, los contadores.
+router.get("/active-sessions", permissiveRateLimiter, validarJWT, getActiveSessions);
 
 // Sesiones activas agrupadas por tipo (NORMAL / QR)
-router.get("/active-sessions/by-type", getActiveSessionsByType);
+router.get(
+  "/active-sessions/by-type",
+  validarJWT,
+  exigirPermisos(GRUPO.ADMIN_MULTIMEDIA),
+  getActiveSessionsByType,
+);
 
 // Sesiones QR activas en tiempo real
-router.get("/active-sessions/qr", getActiveQrSessions);
+router.get("/active-sessions/qr", validarJWT, exigirPermisos(GRUPO.ADMIN_MULTIMEDIA), getActiveQrSessions);
 
 // Check Sessions Before Login - Verificar sesiones antes de hacer login
 router.post(
@@ -76,6 +83,14 @@ router.post("/close-other-sessions", validarJWT, closeOtherSessions);
 
 // Logout QR - Cerrar una sesión QR específica por sessionId
 router.post("/logout-qr", validarJWT, exigirPermisos(GRUPO.ADMIN_MULTIMEDIA), logoutQrSession);
+
+// Cerrar cualquier sesión abierta (NORMAL o QR) desde el monitoreo de sesiones
+router.post(
+  "/close-session",
+  validarJWT,
+  exigirPermisos(GRUPO.ADMIN_MULTIMEDIA),
+  closeSessionByAdmin,
+);
 
 // Logout - Cerrar sesión
 router.post("/logout", validarJWT, logout);
