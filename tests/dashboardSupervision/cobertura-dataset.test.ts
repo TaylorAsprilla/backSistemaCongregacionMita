@@ -59,6 +59,7 @@ const preparar = (estadoActual = "Abierto", fecha = "2026-10-24T15:00:00Z") => {
       obtenerVisitas: async () => [],
       obtenerConteos: async () => [],
       obtenerAsuntos: async () => [],
+      obtenerMetasCumplidas: async () => [],
     } : nombre === "./dashboardSupervision/periodos" ? {
       ...cargar(nombre),
       coberturaTemporal: (p: Parameters<typeof coberturaTemporal>[0], c: Parameters<typeof coberturaTemporal>[1], inicio: string) =>

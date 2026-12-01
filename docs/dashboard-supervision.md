@@ -98,6 +98,10 @@ comparación y del rango histórico. Son **conteos globales**, no atribuibles al
 geográfico. Si existen, la interfaz y las exportaciones avisan que los indicadores y
 series excluyen esos registros y pueden ser parciales. No se infiere su ubicación
 desde los responsables actuales, ni se modifican los datos históricos.
+Un informe antiguo que se revisó y no puede atribuirse a ninguna congregación se marca con
+`tipo_congregacion = 'NO_ATRIBUIBLE'` (y `congregacion_id` NULL): deja de contarse como sin
+ámbito (`obtenerInformesSinAmbito`) y, como no es `PAIS`, `CONGREGACION` ni `CAMPO`, tampoco
+entra en ninguna unidad ni en los agregados.
 Con legados en alguno de los periodos comparados se inhiben los porcentajes de
 crecimiento. Con legados en el periodo seleccionado, los porcentajes de entrega son
 `null`, se ocultan las tarjetas de cumplimiento y se inhiben las alertas de pendientes.
@@ -258,10 +262,111 @@ jerarquía; de lo contrario se responde 400.
 | GET    | `/alertas`                | `tipo`, `nivel`                                                              |
 | GET    | `/unidades`               | `busqueda`, `tipo`, `estado`, `orden`, `servicio`, `variacion`, `pagina`, `porPagina` (máx. 100) |
 | GET    | `/unidades/:tipo/:id`     | `tipo` = `PAIS` \| `CONGREGACION` \| `CAMPO`                                   |
+| GET    | `/estado-congregaciones`  | `busqueda`, `solo`, `tipo`, `pagina`, `porPagina` (máx. 100)                 |
 
 `orden`: `NOMBRE`, `PAIS`, `CONGREGACION`, `MAYOR_INCREMENTO`, `MAYOR_DISMINUCION`,
 `MAS_ALERTAS` (los dos de variación ordenan por la asistencia general; no es un ranking de
 desempeño).
+
+`/estado-congregaciones` existe también en `/api/supervision-pais` (el país asignado se impone
+y otro `pais_id` responde 403) y en `/api/supervision-obrero` (debe indicarse una
+`congregacion_id` o `campo_id` asignada; si no, 403), con el mismo ámbito que `/unidades`.
+
+### Estado de las congregaciones (`GET /estado-congregaciones`)
+
+Vista de aspectos favorables y puntos de atención de cada **Congregación Ciudad** del alcance.
+No hay puntajes, calificaciones ni rankings: cada observación compara a la congregación solo
+consigo misma (su informe anterior, sus propias variaciones) o con un hecho (la fecha límite
+del periodo, las secciones esperadas), nunca con otras congregaciones. Usa el mismo dataset en
+caché que el resto de endpoints. Las Congregaciones Ciudad sin obrero no aparecen ni cuentan.
+
+Parámetros, además de los comunes:
+
+| Parámetro             | Valores                                   | Defecto |
+| --------------------- | ----------------------------------------- | ------- |
+| `busqueda`            | texto: nombre, país u obrero (sin tildes) | —       |
+| `solo`                | `ATENCION`, `FAVORABLE`, `TODAS`          | `TODAS` |
+| `tipo`                | una `clave` de observación                | —       |
+| `pagina`, `porPagina` | igual que `/unidades` (máx. 100)          | 1, 10   |
+
+Un `solo` o `tipo` no válido responde 400. `solo=ATENCION` deja las congregaciones con algún
+punto de atención; `FAVORABLE`, las que tienen algún aspecto favorable; `tipo`, las que tienen
+esa observación (en cualquiera de las dos listas).
+
+```json
+{
+  "ok": true,
+  "contexto": { "...": "igual que en las demás respuestas" },
+  "total": 42, "pagina": 1, "porPagina": 10, "totalPaginas": 5,
+  "unidades": [
+    {
+      "unidad": { "tipo": "CONGREGACION", "id": 43, "nombre": "Bogotá", "pais_id": 2, "pais": "Colombia", "congregacion_id": 43, "congregacion": "Bogotá" },
+      "obreros": ["Nombre Apellido"], "obrerosIds": [2182],
+      "estadoEntrega": "ENTREGADO",
+      "favorables": [{ "clave": "ENTREGA_A_TIEMPO", "mensaje": "El informe de Q3 2026 se entregó el 5 de octubre de 2026, antes del vencimiento del plazo (14 de octubre de 2026)." }],
+      "atencion": [{ "clave": "SECCIONES_SIN_REGISTROS", "mensaje": "El informe de Q3 2026 de la congregación ciudad Bogotá se cerró sin registros en la sección Visitas. Si no hubo novedades en ella, no requiere acción." }]
+    }
+  ],
+  "resumenPorPais": [
+    { "pais_id": 2, "pais": "Colombia", "congregaciones": 12, "conAtencion": 5, "conFavorables": 9,
+      "atencionPorTipo": { "INFORME_PENDIENTE": 2, "SECCIONES_SIN_REGISTROS": 3, "...": 0 },
+      "favorablesPorTipo": { "ENTREGA_A_TIEMPO": 7, "...": 0 } }
+  ],
+  "totales": { "congregaciones": 42, "conAtencion": 15, "conFavorables": 30, "atencionPorTipo": { "...": 0 }, "favorablesPorTipo": { "...": 0 } }
+}
+```
+
+- `unidades` es la página filtrada (`busqueda`, `solo`, `tipo`), ordenada por país y nombre
+  (orden alfabético, no de desempeño). `total` cuenta las filas filtradas.
+- `resumenPorPais` (países en orden alfabético) y `totales` se calculan sobre **todas** las
+  congregaciones del alcance geográfico, antes de `busqueda`, `solo`, `tipo` y paginación.
+- `atencionPorTipo` y `favorablesPorTipo` traen siempre todas las claves y cuentan
+  **congregaciones**: una congregación con dos disminuciones suma 1 en `DISMINUCION`.
+  `conAtencion` / `conFavorables` cuentan congregaciones con al menos una observación.
+- Si el periodo no tiene cobertura (`coberturaTemporal.sinCobertura`) no se afirma ninguna
+  observación: las listas quedan vacías.
+
+Puntos de atención (`atencion`), en este orden:
+
+| `clave`                   | Cuándo | Ejemplo de `mensaje` |
+| ------------------------- | ------ | -------------------- |
+| `INFORME_PENDIENTE`       | Alerta del mismo tipo (con obrero y sin informe del periodo) | No se ha registrado el informe de Q3 2026 para la congregación ciudad Bogotá. |
+| `CERRADO_AUTOMATICAMENTE` | Informe del periodo cerrado sin usuario (`usuario_cierre_id` NULL) y con `fecha_cierre` igual o posterior a la fecha límite: lo cerró el sistema al vencer el plazo | El informe de Q3 2026 se cerró automáticamente al vencer el plazo (14 de octubre de 2026); no se registró una entrega manual. |
+| `SECCIONES_SIN_REGISTROS` | Alerta del mismo tipo | El informe de Q3 2026 de la congregación ciudad Bogotá se cerró sin registros en la sección Visitas. Si no hubo novedades en ella, no requiere acción. |
+| `TENDENCIA_DISMINUCION`   | Alerta del mismo tipo | Asistencia general a servicios muestra disminución durante 3 cambios trimestrales consecutivos (4 trimestres con datos) hasta Q2 2027. |
+| `DISMINUCION`             | Alerta del mismo tipo (una entrada por indicador) | Asistencia general a servicios disminuyó 25 % en Q4 2026 respecto a Q3 2026 (100 → 75). |
+| `ASUNTO_RECURRENTE`       | Alerta del mismo tipo (una entrada por asunto) | El asunto pendiente "Reparar el techo" se ha reportado durante 3 trimestres consecutivos. |
+
+Aspectos favorables (`favorables`), en este orden:
+
+| `clave`                 | Cuándo | Ejemplo de `mensaje` |
+| ----------------------- | ------ | -------------------- |
+| `ENTREGA_A_TIEMPO`      | Informe del periodo cerrado por un usuario (`usuario_cierre_id` no NULL) con `fecha_cierre` anterior a la fecha límite (`obtenerFechaCierreInforme`) | El informe de Q3 2026 se entregó el 5 de octubre de 2026, antes del vencimiento del plazo (14 de octubre de 2026). |
+| `SECCIONES_COMPLETAS`   | Informe cerrado de un trimestre terminado y cubierto, sin la alerta `SECCIONES_SIN_REGISTROS` y sin informes sin ámbito en el periodo (las mismas condiciones en que se evalúa esa alerta) | El informe de Q3 2026 se cerró con registros en todas las secciones esperadas (Actividades eclesiásticas, Aspecto espiritual, Visitas, Logros y Metas). |
+| `METAS_CUMPLIDAS`       | Metas activas del informe del periodo en estado "Cumplida" con `fechaCumplimiento` desde el inicio del trimestre (00:00 de Bogotá) y antes de la fecha límite del informe | Se registraron 3 metas cumplidas en el informe de Q3 2026. |
+| `ASUNTOS_RESUELTOS`     | Asuntos pendientes del informe del trimestre inmediatamente anterior que ya no figuran (texto normalizado, como `ASUNTO_RECURRENTE`) en el del periodo; ambos informes deben existir y estar cerrados | 2 asuntos pendientes del informe del trimestre anterior ya no figuran en el informe de Q3 2026. |
+| `TENDENCIA_CRECIMIENTO` | Alerta informativa del mismo tipo | Asistencia general a servicios muestra crecimiento durante 3 cambios trimestrales consecutivos (4 trimestres con datos) hasta Q2 2027. |
+| `INCREMENTO`            | Alerta informativa del mismo tipo (una entrada por indicador) | Asistencia general a servicios aumentó 12,5 % en Q4 2026 respecto a Q3 2026 (80 → 90). |
+
+Notas:
+
+- Las observaciones que proceden de alertas heredan sus reglas de cobertura e integridad
+  (comparabilidad, trimestres terminados, informes sin ámbito, legados en el histórico).
+- `ENTREGA_A_TIEMPO` y `CERRADO_AUTOMATICAMENTE` no se afirman si falta `fecha_cierre`
+  (informes cerrados antes de la migración 006) ni ante combinaciones que el sistema no
+  produce (cierre manual tardío, cierre sin usuario antes del plazo).
+- `METAS_CUMPLIDAS` admite cumplimientos hasta la fecha límite del informe, no solo hasta el
+  fin del trimestre calendario: las metas se marcan cumplidas mientras el informe del periodo
+  sigue abierto, también en los días de entrega posteriores al trimestre. Puede aparecer con
+  el informe aún abierto.
+- `ASUNTOS_RESUELTOS` siempre usa el trimestre inmediatamente anterior, cualquiera que sea
+  `comparacion`. Indica que el asunto ya no figura, no que se haya verificado su solución. Los
+  informes anteriores al inicio de cobertura no están en el dataset, así que no hay
+  `ASUNTOS_RESUELTOS` para el primer trimestre cubierto.
+- `fecha_cierre` y `fechaCumplimiento` se leen en UTC (zona de Sequelize) y se muestran en la
+  fecha local de Bogotá.
+- Datos añadidos al dataset: `fecha_cierre` y `usuario_cierre_id` en `obtenerInformes` y la
+  consulta por lotes `obtenerMetasCumplidas` (sin N+1). No cambian las demás respuestas.
 
 ### Ejemplo: `GET /resumen?anio=2026&trimestre=3`
 
@@ -339,3 +444,7 @@ npm test
 Compila `tests/**/*.ts` con `tsconfig.test.json` y ejecuta `node --test`. Cubre cálculo de
 variaciones y redondeo, clasificación, tendencias consecutivas, periodos y comparaciones,
 clasificación de actividades, validación de jerarquía y el middleware de roles (401/403/500).
+`tests/dashboardSupervision/estado-congregaciones.test.ts` cubre cada observación del estado de
+las congregaciones (caso positivo y negativo), la exclusión de las congregaciones sin obrero, los
+conteos antes de filtrar, los filtros `solo`, `tipo`, `busqueda`, la paginación y el ámbito de
+los tres alcances.

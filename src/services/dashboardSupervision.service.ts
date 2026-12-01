@@ -7,7 +7,11 @@ import {
   ContextoDashboard,
   DetalleUnidadDTO,
   EntregaPaisDTO,
+  EstadoCongregacionDTO,
+  EstadoCongregacionesDTO,
+  EstadoCongregacionesPaisDTO,
   EstadoEntrega,
+  FiltroSoloObservaciones,
   FiltrosDashboard,
   FiltrosDisponiblesDTO,
   IndicadorDTO,
@@ -47,6 +51,13 @@ import {
 } from "./dashboardSupervision/alcance";
 import { CatalogoJerarquia, parsearFiltros, validarJerarquia } from "./dashboardSupervision/jerarquia";
 import {
+  calcularObservaciones,
+  crearConteo,
+  esClaveObservacion,
+  ObservacionesCongregacion,
+  sumarAlConteo,
+} from "./dashboardSupervision/observaciones";
+import {
   agregarInformes,
   AgregadoMetricas,
   crearAgregado,
@@ -67,6 +78,7 @@ import {
   nombrePeriodo,
   Periodo,
   periodoComparacion,
+  periodoAnterior,
   periodoDesdeFecha,
   periodosHistorico,
 } from "./dashboardSupervision/periodos";
@@ -113,6 +125,8 @@ interface Dataset {
   informesPorUnidad: Map<string, Map<string, consultas.FilaInforme[]>>;
   metricas: Map<number, AgregadoMetricas>;
   asuntos: Map<number, consultas.FilaAsunto[]>;
+  /** Fechas de cumplimiento (ISO UTC) de las metas cumplidas, por informe. */
+  metasCumplidas: Map<number, string[]>;
   alertasPorUnidad: Map<string, AlertaDTO[]>;
   categoriasEspirituales: consultas.FilaPais[];
   actividades: consultas.FilaActividad[];
@@ -270,11 +284,12 @@ const construirMetricas = async (informes: number[]) => {
     metricas.set(id, { ...crearAgregado(), informes: 1 });
   }
 
-  const [actividades, visitas, conteos, asuntos] = await Promise.all([
+  const [actividades, visitas, conteos, asuntos, metasCumplidas] = await Promise.all([
     consultas.obtenerActividades(informes),
     consultas.obtenerVisitas(informes),
     consultas.obtenerConteos(informes),
     consultas.obtenerAsuntos(informes),
+    consultas.obtenerMetasCumplidas(informes),
   ]);
 
   const tieneActividad = new Set<number>();
@@ -332,7 +347,12 @@ const construirMetricas = async (informes: number[]) => {
     asuntosPorInforme.set(fila.informe_id, lista);
   }
 
-  return { metricas, asuntos: asuntosPorInforme, actividades };
+  const metasPorInforme = new Map<number, string[]>();
+  for (const fila of metasCumplidas) {
+    metasPorInforme.set(fila.informe_id, [...(metasPorInforme.get(fila.informe_id) ?? []), fila.fechaCumplimiento]);
+  }
+
+  return { metricas, asuntos: asuntosPorInforme, metasCumplidas: metasPorInforme, actividades };
 };
 
 const informesDe = (ds: Dataset, unidad: Unidad, periodo: Periodo) =>
@@ -491,7 +511,7 @@ const construirDataset = async (filtros: FiltrosDashboard): Promise<Dataset> => 
     informesPorUnidad.set(unidad.clave, porPeriodo);
   }
 
-  const { metricas, asuntos, actividades } = await construirMetricas(informes.map((i) => i.id));
+  const { metricas, asuntos, metasCumplidas, actividades } = await construirMetricas(informes.map((i) => i.id));
 
   const ds: Dataset = {
     filtros,
@@ -503,6 +523,7 @@ const construirDataset = async (filtros: FiltrosDashboard): Promise<Dataset> => 
     informesPorUnidad,
     metricas,
     asuntos,
+    metasCumplidas,
     alertasPorUnidad: new Map(),
     categoriasEspirituales: catalogo.categoriasEspirituales,
     actividades,
@@ -1169,6 +1190,127 @@ export const obtenerDetalleUnidad = async (
         recurrente: recurrentes.has(normalizarTexto(a.asunto)),
       })),
     alertas,
+  };
+};
+
+/* ------------------------------------------------------------------ */
+/* Estado de las congregaciones                                        */
+/* ------------------------------------------------------------------ */
+
+export interface OpcionesEstadoCongregaciones {
+  busqueda?: string;
+  /** ATENCION | FAVORABLE | TODAS (por defecto). */
+  solo?: string;
+  /** Clave de observación (ver `CLAVES_OBSERVACION`). */
+  tipo?: string;
+  pagina?: number;
+  porPagina?: number;
+}
+
+const FILTROS_SOLO: FiltroSoloObservaciones[] = ["ATENCION", "FAVORABLE", "TODAS"];
+
+/** Observaciones de una Congregación Ciudad, a partir del dataset en caché. */
+const observacionesUnidad = (ds: Dataset, unidad: Unidad): ObservacionesCongregacion => {
+  const informesActuales = informesDe(ds, unidad, ds.periodo);
+  // Asuntos resueltos: siempre respecto al trimestre inmediatamente anterior, con ambos
+  // informes cerrados. Los informes previos al inicio de cobertura no están en el dataset.
+  const asuntosCerrados = (periodo: Periodo) => {
+    const cerrados = informesDe(ds, unidad, periodo).filter((i) => i.estado === "Cerrado");
+    return cerrados.length
+      ? cerrados.flatMap((i) => (ds.asuntos.get(i.id) ?? []).map((a) => a.asunto))
+      : null;
+  };
+  return calcularObservaciones({
+    periodo: ds.periodo,
+    sinCobertura: ds.contexto.coberturaTemporal.sinCobertura,
+    sinAmbitoPeriodo: ds.contexto.integridad.informesSinAmbitoPeriodo > 0,
+    alertas: ds.alertasPorUnidad.get(unidad.clave) ?? [],
+    informes: informesActuales.map((i) => ({
+      estado: i.estado,
+      fecha_cierre: i.fecha_cierre ?? null,
+      usuario_cierre_id: i.usuario_cierre_id ?? null,
+    })),
+    cerrado: agregadoCerrado(ds, unidad, ds.periodo),
+    metasCumplidas: informesActuales.flatMap((i) => ds.metasCumplidas.get(i.id) ?? []),
+    asuntosAnterior: asuntosCerrados(periodoAnterior(ds.periodo)),
+    asuntosActual: asuntosCerrados(ds.periodo),
+  });
+};
+
+/**
+ * «Estado de las congregaciones»: aspectos favorables y puntos de atención de cada Congregación
+ * Ciudad del alcance, sin calificarlas ni compararlas entre sí. Las congregaciones sin obrero no
+ * se incluyen. `resumenPorPais` y `totales` cubren todo el alcance filtrado; `unidades` es la
+ * página que cumple `busqueda`, `solo` y `tipo`.
+ */
+export const obtenerEstadoCongregaciones = async (
+  filtros: FiltrosDashboard,
+  opciones: OpcionesEstadoCongregaciones = {},
+): Promise<EstadoCongregacionesDTO> => {
+  const solo = (opciones.solo ? opciones.solo.toUpperCase() : "TODAS") as FiltroSoloObservaciones;
+  if (!FILTROS_SOLO.includes(solo)) {
+    throw new ErrorDashboard("El parámetro solo debe ser ATENCION, FAVORABLE o TODAS.");
+  }
+  const tipo = opciones.tipo ? opciones.tipo.toUpperCase() : undefined;
+  if (tipo !== undefined && !esClaveObservacion(tipo)) {
+    throw new ErrorDashboard("El tipo de observación no es válido.");
+  }
+
+  const ds = await obtenerDataset(filtros);
+  const texto = (a: string | null, b: string | null) => (a ?? "").localeCompare(b ?? "", "es");
+  const congregaciones = unidadesInformantes(ds.unidades)
+    .filter(cuentaEnEstadisticas)
+    .sort((a, b) => texto(a.ref.pais, b.ref.pais) || texto(a.ref.nombre, b.ref.nombre));
+
+  const totales = crearConteo();
+  const paises = new Map<string, EstadoCongregacionesPaisDTO>();
+  const filas: EstadoCongregacionDTO[] = congregaciones.map((unidad) => {
+    const obs = observacionesUnidad(ds, unidad);
+    sumarAlConteo(totales, obs);
+    const clavePais = String(unidad.ref.pais_id ?? "sin-pais");
+    let pais = paises.get(clavePais);
+    if (!pais) {
+      pais = { pais_id: unidad.ref.pais_id, pais: unidad.ref.pais ?? "Sin país", ...crearConteo() };
+      paises.set(clavePais, pais);
+    }
+    sumarAlConteo(pais, obs);
+    return {
+      unidad: unidad.ref,
+      obreros: nombreObreros(unidad, ds.usuarios),
+      obrerosIds: [...unidad.obreros],
+      estadoEntrega: estadoUnidad(ds, unidad),
+      favorables: obs.favorables,
+      atencion: obs.atencion,
+    };
+  });
+
+  const busqueda = normalizarTexto(opciones.busqueda);
+  const filtradas = filas.filter(
+    (f) =>
+      (solo !== "ATENCION" || f.atencion.length > 0) &&
+      (solo !== "FAVORABLE" || f.favorables.length > 0) &&
+      (!tipo || [...f.atencion, ...f.favorables].some((o) => o.clave === tipo)) &&
+      (!busqueda ||
+        normalizarTexto([f.unidad.nombre, f.unidad.pais, ...f.obreros].join(" ")).includes(busqueda)),
+  );
+
+  const { porPaginaDefecto, porPaginaMaximo } = DASHBOARD_SUPERVISION_CONFIG.paginacion;
+  const porPagina = Math.min(
+    Math.max(1, Math.floor(opciones.porPagina || porPaginaDefecto)),
+    porPaginaMaximo,
+  );
+  const totalPaginas = Math.max(1, Math.ceil(filtradas.length / porPagina));
+  const pagina = Math.min(Math.max(1, Math.floor(opciones.pagina || 1)), totalPaginas);
+
+  return {
+    contexto: ds.contexto,
+    total: filtradas.length,
+    pagina,
+    porPagina,
+    totalPaginas,
+    unidades: filtradas.slice((pagina - 1) * porPagina, pagina * porPagina),
+    resumenPorPais: [...paises.values()].sort((a, b) => a.pais.localeCompare(b.pais, "es")),
+    totales,
   };
 };
 

@@ -6,6 +6,7 @@ import { Router } from "express";
 import {
   getAlertas,
   getDetalleUnidad,
+  getEstadoCongregaciones,
   getFiltros,
   getResumen,
   getTendencias,
@@ -32,6 +33,7 @@ router.get("/resumen", getResumen);
 router.get("/tendencias", getTendencias);
 router.get("/alertas", getAlertas);
 router.get("/unidades", getUnidades);
+router.get("/estado-congregaciones", getEstadoCongregaciones);
 router.get("/unidades/:tipo/:id", getDetalleUnidad);
 
 export default router;

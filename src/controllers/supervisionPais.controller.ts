@@ -4,6 +4,7 @@ import {
   leerFiltros,
   obtenerAlertas,
   obtenerDetalleUnidad,
+  obtenerEstadoCongregaciones,
   obtenerFiltrosDisponibles,
   obtenerResumen,
   obtenerTendencias,
@@ -97,6 +98,16 @@ export const getUnidadesSupervisionPais = manejar(async (req) => ({
     porPagina: enteroPositivo(req.query.porPagina),
   }),
 }));
+
+export const getEstadoCongregacionesSupervisionPais = manejar(async (req) =>
+  obtenerEstadoCongregaciones(leerFiltrosPais(req), {
+    busqueda: typeof req.query.busqueda === "string" ? req.query.busqueda.trim() : undefined,
+    solo: typeof req.query.solo === "string" ? req.query.solo.trim() : undefined,
+    tipo: typeof req.query.tipo === "string" ? req.query.tipo.trim() : undefined,
+    pagina: enteroPositivo(req.query.pagina),
+    porPagina: enteroPositivo(req.query.porPagina),
+  }),
+);
 
 export const getDetalleUnidadSupervisionPais = manejar(async (req, paisId) => {
   const tipo = String(req.params.tipo).toUpperCase() as TipoUnidad;

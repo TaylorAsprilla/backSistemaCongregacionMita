@@ -60,7 +60,8 @@ describe("listado administrativo de informes", () => {
     it("cuenta legados globales agrupando la expresion seleccionada para ONLY_FULL_GROUP_BY", async () => {
       const { consultas, llamadas } = preparar(0);
       await consultas.obtenerInformesSinAmbito("2026-07-01", "2027-01-01");
-      assert.match(llamadas[0].sql, /i\.tipo_congregacion IS NULL OR i\.congregacion_id IS NULL/);
+      assert.match(llamadas[0].sql, /i\.tipo_congregacion IS NULL\s+OR \(i\.congregacion_id IS NULL AND i\.tipo_congregacion <> :noAtribuible\)/);
+      assert.equal(llamadas[0].replacements.noAtribuible, "NO_ATRIBUIBLE");
       assert.match(llamadas[0].sql, /i\.estado <> 'Eliminado'/);
       assert.ok(llamadas[0].sql.includes(`GROUP BY DATE_FORMAT(${consultas.SQL_PERIODO_INFORME}, '%Y-%m-%d')`));
       assert.doesNotMatch(llamadas[0].sql, /usuario_id IN/);
@@ -75,6 +76,38 @@ describe("listado administrativo de informes", () => {
       assert.doesNotMatch(llamadas[0].sql, /usuario_id IN/);
       assert.equal(llamadas[0].replacements.tipo0, "CONGREGACION");
       assert.equal(llamadas[0].replacements.unidad0, 59);
+    });
+
+    it("no cuenta como sin ámbito los informes marcados como NO_ATRIBUIBLE", async () => {
+      const { consultas, llamadas } = preparar(0);
+      await consultas.obtenerInformesSinAmbito("2026-07-01", "2027-01-01");
+      const sql = llamadas[0].sql;
+      // Legados sin tipo siguen contando; con tipo, solo si falta la congregación y no es NO_ATRIBUIBLE.
+      assert.match(sql, /AND \(i\.tipo_congregacion IS NULL\s+OR \(i\.congregacion_id IS NULL AND i\.tipo_congregacion <> :noAtribuible\)\)/);
+      assert.doesNotMatch(sql, /OR i\.congregacion_id IS NULL\)/);
+      assert.ok(!sql.includes("'NO_ATRIBUIBLE'"));
+      assert.equal(consultas.TIPO_NO_ATRIBUIBLE, "NO_ATRIBUIBLE");
+    });
+
+    it("el dataset solo toma informes de País, Ciudad o Campo, con su fecha y usuario de cierre", async () => {
+      const { consultas, llamadas } = preparar(0);
+      await consultas.obtenerInformes([], "2026-07-01", "2027-01-01", [{ tipo: "CONGREGACION", id: 59 }]);
+      assert.doesNotMatch(llamadas[0].sql, /NO_ATRIBUIBLE|tipo_congregacion IS NULL/);
+      assert.match(llamadas[0].sql, /DATE_FORMAT\(i\.fecha_cierre, '%Y-%m-%dT%H:%i:%sZ'\) AS fecha_cierre/);
+      assert.match(llamadas[0].sql, /i\.usuario_cierre_id/);
+    });
+
+    it("consulta las metas cumplidas en un solo lote", async () => {
+      const { consultas, llamadas } = preparar(0);
+      assert.equal((await consultas.obtenerMetasCumplidas([])).length, 0);
+      assert.equal(llamadas.length, 0);
+      await consultas.obtenerMetasCumplidas([1, 2, 3]);
+      assert.equal(llamadas.length, 1);
+      assert.match(llamadas[0].sql, /m\.informe_id IN \(:informes\)/);
+      assert.match(llamadas[0].sql, /m\.fechaCumplimiento IS NOT NULL/);
+      assert.match(llamadas[0].sql, /COALESCE\(m\.estado, 1\) = 1/);
+      assert.match(llamadas[0].sql, /ts\.status = 'Cumplida'/);
+      assert.deepEqual(llamadas[0].replacements.informes, [1, 2, 3]);
     });
 
     it("usa el mes de la actividad, no la fecha de creacion del informe", async () => {
