@@ -182,7 +182,9 @@ export const generarRecordatoriosInformePendiente = seguro(
         nombre: c.getDataValue("congregacion") as string,
         paisId: Number(c.getDataValue("pais_id")),
         responsables: unicos(c.getDataValue("idObreroEncargado"), c.getDataValue("idObreroEncargadoDos")),
-      }));
+      }))
+      // Una congregación sin obrero a cargo no puede entregar: no cuenta como pendiente.
+      .filter((unidad) => unidad.responsables.length > 0);
     if (!pendientes.length) return 0;
 
     const etiqueta = nombrePeriodo(periodo);

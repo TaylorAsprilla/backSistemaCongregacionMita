@@ -61,3 +61,14 @@ test("las alertas nuevas se ordenan junto a las de atención", () => {
   assert.ok(ORDEN_TIPOS_ALERTA.indexOf("SIN_OBRERO") < ORDEN_TIPOS_ALERTA.indexOf("INCREMENTO"));
   assert.ok(ORDEN_TIPOS_ALERTA.indexOf("SECCIONES_SIN_REGISTROS") < ORDEN_TIPOS_ALERTA.indexOf("INCREMENTO"));
 });
+
+import { cuentaEnEstadisticas } from "../../src/services/dashboardSupervision/alcance";
+
+test("las Congregaciones Ciudad y Campo sin obrero no cuentan en las estadísticas; País siempre", () => {
+  const unidadDe = (tipo: string, obreros: number[]) => ({ ref: { tipo }, obreros });
+  assert.equal(cuentaEnEstadisticas(unidadDe("CONGREGACION", [])), false);
+  assert.equal(cuentaEnEstadisticas(unidadDe("CAMPO", [])), false);
+  assert.equal(cuentaEnEstadisticas(unidadDe("CONGREGACION", [5])), true);
+  assert.equal(cuentaEnEstadisticas(unidadDe("CAMPO", [5, 6])), true);
+  assert.equal(cuentaEnEstadisticas(unidadDe("PAIS", [])), true);
+});

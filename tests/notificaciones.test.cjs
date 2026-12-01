@@ -595,6 +595,34 @@ test("recordatorio de informe pendiente: no se repite el mismo día ni fuera de 
   assert.equal(otro.creadas.length, 0);
 });
 
+test("recordatorio de informe pendiente: una congregación sin obrero no cuenta como pendiente", async () => {
+  const { eventos, creadas } = crearEmisores({
+    listaCongregaciones: [
+      { id: 3, congregacion: "Bogotá", pais_id: 1, idObreroEncargado: 5, idObreroEncargadoDos: null },
+      { id: 4, congregacion: "Sin obrero", pais_id: 1, idObreroEncargado: null, idObreroEncargadoDos: null },
+    ],
+    paises: [{ id: 1, pais: "Colombia" }],
+    obrerosPais: { 1: [20] },
+    administradores: [1],
+  });
+  await eventos.generarRecordatoriosInformePendiente(new Date("2026-10-12T15:00:00Z"));
+
+  const admin = creadas.find((c) => c.tipo === "INFORME_PENDIENTE_ADMIN");
+  assert.match(admin.mensaje, /^1 congregación/, "solo cuenta la que tiene obrero");
+  const pais = creadas.find((c) => c.tipo === "INFORME_PENDIENTE_PAIS");
+  assert.match(pais.mensaje, /Bogotá/);
+  assert.doesNotMatch(pais.mensaje, /Sin obrero/);
+
+  // Si ninguna congregación pendiente tiene obrero, no se avisa a nadie.
+  const soloSinObrero = crearEmisores({
+    listaCongregaciones: [{ id: 4, congregacion: "Sin obrero", pais_id: 1, idObreroEncargado: null, idObreroEncargadoDos: null }],
+    paises: [{ id: 1, pais: "Colombia" }],
+    administradores: [1],
+  });
+  await soloSinObrero.eventos.generarRecordatoriosInformePendiente(new Date("2026-10-12T15:00:00Z"));
+  assert.equal(soloSinObrero.creadas.length, 0);
+});
+
 test("umbrales de recordatorio configurables por entorno", async () => {
   const { eventos, creadas } = crearEmisores({ ...escenarioPendientes(), env: { NOTIF_INFORME_DIAS_ANTES: "10, 5" } });
   await eventos.generarRecordatoriosInformePendiente(new Date("2026-10-08T15:00:00Z")); // faltan ~6 días

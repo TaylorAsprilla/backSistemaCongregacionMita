@@ -111,6 +111,15 @@ de crecimiento o disminución se inhiben si el rango histórico contiene legados
 | `PENDIENTE`      | Tiene obrero asignado pero no hay informe        |
 | `SIN_OBRERO`     | No tiene obrero asignado                         |
 
+Las Congregaciones Ciudad y Campo **sin obrero a cargo no cuentan en las estadísticas de
+congregaciones** (`cuentaEnEstadisticas` en `alcance.ts`): quedan fuera de `cobertura.unidades`,
+de `cobertura.porTipo`, de la distribución de ciudades por variación y de la tabla de
+congregaciones. La tabla solo las muestra si se filtra expresamente por el estado `SIN_OBRERO`.
+Se siguen informando aparte en `cobertura.sinObrero`, en el segmento "Sin obrero" de la entrega
+por país y en la alerta `SIN_OBRERO`. Los porcentajes de entrega ya las excluían. Los datos de
+informes que una de estas congregaciones haya entregado antes no se descartan de los agregados.
+Los recordatorios de informe pendiente tampoco las cuentan.
+
 ### Variaciones
 
 `porcentaje = (actual − anterior) / anterior × 100`, redondeado a dos decimales
