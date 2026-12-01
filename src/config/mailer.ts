@@ -11,14 +11,18 @@ export const transporter = nodemailer.createTransport({
   pool: true,
   maxConnections: 3,
   maxMessages: 30,
-  secure: false,
+  // 465 usa TLS desde el inicio; el resto de puertos (587) sube a TLS con STARTTLS.
+  secure: Number(port) === 465,
+  requireTLS: Number(port) !== 465,
   auth: {
     user: email,
     pass: password,
   },
+  // Se valida el certificado del servidor de correo. EMAIL_TLS_INSEGURO=true restaura el
+  // comportamiento anterior (sin validar) solo como salida de emergencia.
   tls: {
-    ciphers: "SSLv3",
-    rejectUnauthorized: false,
+    rejectUnauthorized: process.env.EMAIL_TLS_INSEGURO !== "true",
+    minVersion: "TLSv1.2",
   },
 });
 

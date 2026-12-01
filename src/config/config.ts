@@ -138,8 +138,8 @@ const config: any = {
     jwtSecretReset: process.env.JWT_SECRET_RESET,
     ipApi: process.env.IP_API,
     loginPorQr: process.env.LOGIN_POR_QR_PROD,
+    // Producción no acepta orígenes locales: para probar en local se usa el entorno de QA.
     whiteList: [
-      "http://localhost:4200",
       "https://cmar.live",
       "http://cmar.live",
       "http://www.cmar.live",
