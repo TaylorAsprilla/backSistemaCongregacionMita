@@ -108,6 +108,15 @@ export const obtenerUsuarios = async (ids: number[]): Promise<FilaUsuario[]> => 
   }));
 };
 
+/**
+ * `NO_ATRIBUIBLE` marca un informe antiguo sin congregación que se revisó y no puede atribuirse
+ * a ninguna unidad (`congregacion_id` NULL). No pertenece a ninguna congregación ni cuenta como
+ * informe sin ámbito pendiente de conciliación.
+ */
+export const TIPO_NO_ATRIBUIBLE = "NO_ATRIBUIBLE";
+
+export type TipoCongregacionInforme = "PAIS" | "CONGREGACION" | "CAMPO" | typeof TIPO_NO_ATRIBUIBLE;
+
 export interface FilaInforme {
   id: number;
   usuario_id: number;
@@ -115,8 +124,12 @@ export interface FilaInforme {
   /** YYYY-MM-DD (primer día del trimestre). */
   periodo: string;
   createdAt: string | null;
-  tipo_congregacion: "PAIS" | "CONGREGACION" | "CAMPO" | null;
+  tipo_congregacion: TipoCongregacionInforme | null;
   congregacion_id: number | null;
+  /** Fecha y hora del cierre en UTC (ISO 8601), o null si no consta. */
+  fecha_cierre: string | null;
+  /** Usuario que cerró el informe; null si lo cerró el sistema al vencer el plazo (o no consta). */
+  usuario_cierre_id: number | null;
 }
 
 export type FilaListadoInforme = Omit<InformeSupervisionDTO, "pais" | "ciudad" | "campo"> & {
@@ -181,7 +194,9 @@ export const obtenerInformes = async (
     await seleccionar<any>(
       `SELECT i.id, i.usuario_id, i.estado, i.tipo_congregacion, i.congregacion_id,
               DATE_FORMAT(${SQL_PERIODO_INFORME}, '%Y-%m-%d') AS periodo,
-              DATE_FORMAT(i.createdAt, '%Y-%m-%d %H:%i:%s') AS createdAt
+              DATE_FORMAT(i.createdAt, '%Y-%m-%d %H:%i:%s') AS createdAt,
+              DATE_FORMAT(i.fecha_cierre, '%Y-%m-%dT%H:%i:%sZ') AS fecha_cierre,
+              i.usuario_cierre_id
          FROM informe i
         WHERE (${alcance})
           AND i.estado <> 'Eliminado'
@@ -197,6 +212,8 @@ export const obtenerInformes = async (
     createdAt: f.createdAt ?? null,
     tipo_congregacion: f.tipo_congregacion ?? null,
     congregacion_id: numeroONulo(f.congregacion_id),
+    fecha_cierre: f.fecha_cierre ?? null,
+    usuario_cierre_id: numeroONulo(f.usuario_cierre_id),
   }));
 };
 
@@ -209,6 +226,10 @@ export interface FilaActividad {
   asistencia: number;
 }
 
+/**
+ * Informes sin congregación identificada (pendientes de conciliación), por periodo.
+ * Los marcados como `NO_ATRIBUIBLE` ya se revisaron y no se cuentan.
+ */
 export const obtenerInformesSinAmbito = async (
   inicio: string,
   fin: string,
@@ -217,10 +238,11 @@ export const obtenerInformesSinAmbito = async (
     `SELECT DATE_FORMAT(${SQL_PERIODO_INFORME}, '%Y-%m-%d') AS periodo, COUNT(*) AS cantidad
        FROM informe i
       WHERE i.estado <> 'Eliminado'
-        AND (i.tipo_congregacion IS NULL OR i.congregacion_id IS NULL)
+        AND (i.tipo_congregacion IS NULL
+          OR (i.congregacion_id IS NULL AND i.tipo_congregacion <> :noAtribuible))
         AND ${SQL_PERIODO_INFORME} >= :inicio AND ${SQL_PERIODO_INFORME} < :fin
       GROUP BY DATE_FORMAT(${SQL_PERIODO_INFORME}, '%Y-%m-%d')`,
-    { inicio, fin },
+    { inicio, fin, noAtribuible: TIPO_NO_ATRIBUIBLE },
   )).map((fila) => ({ periodo: fila.periodo, cantidad: Number(fila.cantidad) }));
 
 export const obtenerActividades = async (informes: number[]): Promise<FilaActividad[]> => {
@@ -391,6 +413,34 @@ export const obtenerMetas = async (informes: number[]) => {
     fecha: f.fecha ?? null,
     fechaCumplimiento: f.fechaCumplimiento ?? null,
   }));
+};
+
+export interface FilaMetaCumplida {
+  informe_id: number;
+  /** Fecha y hora de cumplimiento en UTC (ISO 8601). */
+  fechaCumplimiento: string;
+}
+
+/**
+ * Metas activas marcadas como cumplidas (estado "Cumplida" y fecha de cumplimiento registrada)
+ * de los informes indicados. Una sola consulta por lote de informes.
+ */
+export const obtenerMetasCumplidas = async (informes: number[]): Promise<FilaMetaCumplida[]> => {
+  if (!informes.length) return [];
+  return (
+    await seleccionar<any>(
+      `SELECT m.informe_id, DATE_FORMAT(m.fechaCumplimiento, '%Y-%m-%dT%H:%i:%sZ') AS fechaCumplimiento
+         FROM meta m
+         INNER JOIN tipoStatus ts ON ts.id = m.tipoStatus_id
+        WHERE m.informe_id IN (:informes)
+          AND COALESCE(m.estado, 1) = 1
+          AND m.fechaCumplimiento IS NOT NULL
+          AND ts.status = 'Cumplida'`,
+      { informes },
+    )
+  )
+    .map((f) => ({ informe_id: numero(f.informe_id), fechaCumplimiento: f.fechaCumplimiento ?? null }))
+    .filter((f): f is FilaMetaCumplida => typeof f.fechaCumplimiento === "string");
 };
 
 export const obtenerCategoriasEspirituales = async (): Promise<FilaPais[]> =>

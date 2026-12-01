@@ -4,6 +4,7 @@ import {
   leerFiltros,
   obtenerAlertas,
   obtenerDetalleUnidad,
+  obtenerEstadoCongregaciones,
   obtenerFiltrosDisponibles,
   obtenerResumen,
   obtenerTendencias,
@@ -73,6 +74,16 @@ export const getUnidades = manejar(async (req) => ({
     porPagina: entero(req.query.porPagina),
   }),
 }));
+
+export const getEstadoCongregaciones = manejar(async (req) =>
+  obtenerEstadoCongregaciones(leerFiltros(req.query), {
+    busqueda: texto(req.query.busqueda),
+    solo: texto(req.query.solo),
+    tipo: texto(req.query.tipo),
+    pagina: entero(req.query.pagina),
+    porPagina: entero(req.query.porPagina),
+  }),
+);
 
 export const getDetalleUnidad = manejar(async (req) => ({
   detalle: await obtenerDetalleUnidad(

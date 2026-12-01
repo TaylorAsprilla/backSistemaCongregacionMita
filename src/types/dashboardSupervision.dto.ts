@@ -321,3 +321,84 @@ export interface FiltrosDisponiblesDTO {
     trimestresHistorico: number;
   };
 }
+
+/* ------------------------------------------------------------------ */
+/* Estado de las congregaciones                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Puntos de atención: alertas de nivel ATENCION de la congregación (su `tipo`) y el cierre
+ * automático del informe al vencer el plazo.
+ */
+export type ClaveObservacionAtencion =
+  | "INFORME_PENDIENTE"
+  | "CERRADO_AUTOMATICAMENTE"
+  | "SECCIONES_SIN_REGISTROS"
+  | "TENDENCIA_DISMINUCION"
+  | "DISMINUCION"
+  | "ASUNTO_RECURRENTE";
+
+/** Aspectos favorables: hechos del propio informe y alertas de nivel INFORMATIVA (su `tipo`). */
+export type ClaveObservacionFavorable =
+  | "ENTREGA_A_TIEMPO"
+  | "SECCIONES_COMPLETAS"
+  | "METAS_CUMPLIDAS"
+  | "ASUNTOS_RESUELTOS"
+  | "TENDENCIA_CRECIMIENTO"
+  | "INCREMENTO";
+
+export type ClaveObservacion = ClaveObservacionAtencion | ClaveObservacionFavorable;
+
+/**
+ * Observación sobre una Congregación Ciudad. Compara a la congregación solo consigo misma o con
+ * un hecho (fecha límite, secciones esperadas); nunca con otras congregaciones ni la califica.
+ */
+export interface ObservacionDTO<C extends ClaveObservacion = ClaveObservacion> {
+  clave: C;
+  mensaje: string;
+}
+
+/** Filtro `solo` del estado de las congregaciones. */
+export type FiltroSoloObservaciones = "ATENCION" | "FAVORABLE" | "TODAS";
+
+export interface EstadoCongregacionDTO {
+  unidad: UnidadRef;
+  obreros: string[];
+  /** Ids de los obreros, en el mismo orden que `obreros`. */
+  obrerosIds: number[];
+  estadoEntrega: EstadoEntrega;
+  favorables: ObservacionDTO<ClaveObservacionFavorable>[];
+  atencion: ObservacionDTO<ClaveObservacionAtencion>[];
+}
+
+/**
+ * Conteos de congregaciones: cada congregación cuenta una sola vez en `conAtencion`,
+ * `conFavorables` y en cada clave de `atencionPorTipo` / `favorablesPorTipo`, aunque tenga
+ * varias observaciones de la misma clave.
+ */
+export interface ConteoEstadoCongregacionesDTO {
+  congregaciones: number;
+  conAtencion: number;
+  conFavorables: number;
+  atencionPorTipo: Record<ClaveObservacionAtencion, number>;
+  favorablesPorTipo: Record<ClaveObservacionFavorable, number>;
+}
+
+export interface EstadoCongregacionesPaisDTO extends ConteoEstadoCongregacionesDTO {
+  pais_id: number | null;
+  pais: string;
+}
+
+export interface EstadoCongregacionesDTO {
+  contexto: ContextoDashboard;
+  /** Congregaciones que cumplen `busqueda`, `solo` y `tipo` (antes de paginar). */
+  total: number;
+  pagina: number;
+  porPagina: number;
+  totalPaginas: number;
+  unidades: EstadoCongregacionDTO[];
+  /** Calculado sobre todas las congregaciones del alcance, antes de `busqueda`, `solo`, `tipo` y paginación. */
+  resumenPorPais: EstadoCongregacionesPaisDTO[];
+  /** Igual que `resumenPorPais`, para todo el alcance. */
+  totales: ConteoEstadoCongregacionesDTO;
+}
