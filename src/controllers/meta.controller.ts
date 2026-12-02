@@ -36,20 +36,25 @@ export const getMetas = async (req: Request, res: Response) => {
 };
 
 export const getMeta = async (req: Request, res: Response) => {
-  const { id } = req.params;
+  try {
+    const { id } = req.params;
 
-  const meta = await Meta.findByPk(id);
+    const meta = await Meta.findByPk(id);
 
-  if (meta) {
-    res.json({
-      ok: true,
-      meta,
-      id,
-    });
-  } else {
-    res.status(404).json({
-      msg: `No existe la meta con el id ${id}`,
-    });
+    if (meta) {
+      res.json({
+        ok: true,
+        meta,
+        id,
+      });
+    } else {
+      res.status(404).json({
+        msg: `No existe la meta con el id ${id}`,
+      });
+    }
+  } catch (error) {
+    console.error("Error al obtener la meta:", (error as Error)?.message);
+    return res.status(500).json({ ok: false, msg: "Hable con el administrador" });
   }
 };
 

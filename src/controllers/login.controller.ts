@@ -329,7 +329,6 @@ export const renewToken = async (req: CustomRequest, res: Response) => {
         "email",
         "login",
         "especializacionEmpleo",
-        "password",
       ],
       where: {
         login: login,
@@ -963,15 +962,21 @@ export const envioDeCredenciales = async (req: Request, res: Response) => {
     usuarios = rows;
     cantidad = count;
   } catch (error) {
-    return res.status(404).json({
+    console.error("Error en la búsqueda de usuarios sin login:", (error as Error)?.message);
+    return res.status(500).json({
       ok: false,
       msg: `Error en la busqueda de usuarios sin login`,
-      error,
     });
   }
 
+  // Antes se usaba `forEach(async …)`: las promesas no se esperaban, la respuesta salía antes de
+  // terminar y un error intentaba responder dos veces o quedaba sin capturar (y podía tumbar el
+  // proceso). Ahora se procesa de uno en uno y los fallos se acumulan en el resultado.
+  const errores: { id: number; etapa: "credenciales" | "permisos" | "correo" }[] = [];
+  let enviadas = 0;
+
   if (!!usuarios.length) {
-    usuarios.forEach(async (usuario) => {
+    for (const usuario of usuarios) {
       let email = usuario.getDataValue("email");
       let login = usuario.getDataValue("login");
       let id = usuario.getDataValue("id");
@@ -1000,11 +1005,9 @@ export const envioDeCredenciales = async (req: Request, res: Response) => {
             password: passwordEncriptada,
           });
         } catch (error) {
-          return res.status(404).json({
-            ok: false,
-            msg: `Error en la actualización del usuario ${id}`,
-            error,
-          });
+          console.error(`Error al crear las credenciales del usuario ${id}:`, (error as Error)?.message);
+          errores.push({ id, etapa: "credenciales" });
+          continue;
         }
 
         try {
@@ -1021,11 +1024,8 @@ export const envioDeCredenciales = async (req: Request, res: Response) => {
             });
           }
         } catch (error) {
-          return res.status(404).json({
-            ok: false,
-            msg: `Error al enviar dar permisos al usuario ${id}`,
-            error,
-          });
+          console.error(`Error al asignar permisos al usuario ${id}:`, (error as Error)?.message);
+          errores.push({ id, etapa: "permisos" });
         }
 
         try {
@@ -1104,20 +1104,20 @@ export const envioDeCredenciales = async (req: Request, res: Response) => {
               </div>`;
 
           await enviarEmail(email, "Registro Exitoso", html);
+          enviadas++;
         } catch (error) {
-          return res.status(404).json({
-            ok: false,
-            msg: `Error al enviar el correo electronico al email ${email}`,
-            error,
-          });
+          console.error(`Error al enviar el correo de credenciales al usuario ${id}:`, (error as Error)?.message);
+          errores.push({ id, etapa: "correo" });
         }
       }
-    });
+    }
   }
   res.json({
     cantidad,
-    ok: true,
-    msg: "Credenciales creadas",
+    ok: errores.length === 0,
+    msg: errores.length ? "Credenciales creadas con errores" : "Credenciales creadas",
+    enviadas,
+    errores,
     usuarios,
   });
 };

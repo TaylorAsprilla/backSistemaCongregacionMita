@@ -81,13 +81,21 @@ export const errorHandler = (
     message = "El registro ya existe";
   }
 
-  // 5. No incluir stack trace en producción
+  // 5. Un error 500 inesperado no expone su mensaje interno (SQL, tablas, rutas…).
+  if (statusCode >= 500 && !err.isOperational && code === "INTERNAL_ERROR") {
+    message = "Error interno del servidor";
+  }
+
+  // 6. No incluir stack trace en producción
   const response: any = {
     success: false,
     code,
     message,
     timestamp: new Date().toISOString(),
     path: req.path,
+    // Compatibilidad con el frontend, que muestra `msg`.
+    ok: false,
+    msg: message,
   };
 
   // Solo incluir detalles técnicos en desarrollo

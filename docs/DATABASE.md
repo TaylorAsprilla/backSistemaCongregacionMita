@@ -137,7 +137,7 @@ npm run migrate
 #### Opción 2: MySQL CLI
 
 ```bash
-mysql -u root -ptaylor89 sistemaCMI_dev < migrations/001-add-categoria-profesion.sql
+mysql -u <usuario> -p <base_de_datos> < migrations/NNN-nombre.sql
 ```
 
 #### Opción 3: Windows Batch

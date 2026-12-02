@@ -67,6 +67,7 @@ import cors from "cors";
 import db from "./database/connection";
 import config from "./config/config";
 import { errorHandler, notFoundHandler } from "./middlewares/error-handler";
+import { capturarErroresAsync, protegerProceso } from "./helpers/capturarErroresAsync";
 import { moderateRateLimiter } from "./middlewares/rate-limiter";
 import "./crons/cleanExpiredSessions";
 import { leerTrustProxy } from "./helpers/trustProxy";
@@ -266,6 +267,10 @@ class Server {
     this.app.use(this.apiPaths.notificaciones, notificacionRoutes);
     this.app.use(this.apiPaths.preferencias, preferenciasRoutes);
     this.app.use(this.apiPaths.conciliacionInformes, conciliacionInformesRoutes);
+
+    // Un error en un controlador asíncrono llega al errorHandler en vez de tumbar el proceso.
+    capturarErroresAsync(this.app);
+    protegerProceso();
 
     // Middleware para rutas no encontradas (404)
     this.app.use(notFoundHandler);
