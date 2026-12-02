@@ -652,7 +652,8 @@ test("alertas de supervisión: solo administradores, periodo cerrado, con valore
   assert.deepEqual(creadas.map((c) => c.usuarioId).sort(), [1, 2]);
   assert.ok(creadas.every((c) => c.categoria === "ADMINISTRATIVA"));
   assert.match(creadas[0].mensaje, /12,5 %.*Q3 2026.*Q2 2026.*120 → 105/);
-  assert.equal(creadas[0].urlDestino, "/sistema/dashboard-supervision?anio=2026&trimestre=3");
+  // Abre el detalle de la congregación de la alerta (los dos puntos van codificados).
+  assert.equal(creadas[0].urlDestino, "/sistema/dashboard-supervision?anio=2026&trimestre=3&detalle=CONGREGACION%3A3");
   assert.equal(creadas[0].claveEvento, "SUPERVISION:CONGREGACION-3-DISMINUCION-asistenciaGeneral:Q3 2026:Q2 2026");
 
   // Ejecutarlo de nuevo no repite las alertas.
@@ -724,7 +725,8 @@ test("alertas de supervisión: el obrero de Ciudad recibe todas las de su congre
 
   // Nunca en la categoría administrativa, que solo ve quien entra al tablero general.
   assert.ok(paraObreros.every((c) => c.categoria === "INFORMATIVA"));
-  assert.ok(paraObreros.every((c) => c.urlDestino === "/sistema/dashboard-informes-obrero?anio=2026&trimestre=3"));
+  assert.ok(paraObreros.every((c) =>
+    c.urlDestino === `/sistema/dashboard-informes-obrero?anio=2026&trimestre=3&detalle=CONGREGACION%3A${c.entidadId}`));
 
   const atencion = de(5).find((c) => c.tipo === "SUPERVISION_CIUDAD_DISMINUCION");
   assert.equal(atencion.titulo, "Punto de atención en su congregación");
@@ -796,6 +798,114 @@ test("alertas sin comparación: sin obrero solo a administración; secciones sin
   assert.equal(obrero.length, 1, "una congregación sin obrero no tiene a quién avisar");
   assert.equal(obrero[0].tipo, "SUPERVISION_CIUDAD_SECCIONES_SIN_REGISTROS");
   assert.match(obrero[0].mensaje, /no requiere acción.$/, "no repite la recomendación genérica");
+});
+
+test("enlaces de supervisión: abren el detalle de la congregación con su país y no cambian la clave", async () => {
+  const colombia = { tipo: "CONGREGACION", id: 3, nombre: "Bogotá", pais_id: 2, pais: "Colombia" };
+  const { eventos, creadas } = crearEmisores({
+    administradores: [1],
+    responsablesPorCongregacion: { 3: [5] },
+    alertas: [alerta({ unidad: colombia })],
+  });
+  await eventos.generarAlertasSupervision(new Date("2026-11-18T10:00:00Z"));
+
+  const admin = creadas.find((c) => c.usuarioId === 1);
+  assert.equal(admin.urlDestino, "/sistema/dashboard-supervision?anio=2026&trimestre=3&pais_id=2&detalle=CONGREGACION%3A3");
+  assert.equal(admin.claveEvento, "SUPERVISION:CONGREGACION-3-DISMINUCION-asistenciaGeneral:Q3 2026:Q2 2026");
+  const obrero = creadas.find((c) => c.usuarioId === 5);
+  assert.equal(obrero.urlDestino, "/sistema/dashboard-informes-obrero?anio=2026&trimestre=3&pais_id=2&detalle=CONGREGACION%3A3");
+  assert.equal(obrero.claveEvento, "SUPERVISION_CIUDAD:CONGREGACION-3-DISMINUCION-asistenciaGeneral:2026-T3");
+
+  // La URL pasa el filtro de rutas internas del servicio real.
+  const servicio = cargarModulo("src/services/notificaciones/notificacion.service.ts", {
+    crypto: require("node:crypto"),
+    sequelize: { Op },
+    "../../models/notificacion.model": {},
+    "../../database/connection": {},
+    "../../config/notificaciones.config": configNotificaciones(),
+    "../../config/dashboardSupervision.config": configDashboard,
+    "../dashboardSupervision/consultas": {},
+  });
+  assert.equal(servicio.sanitizarUrlDestino(admin.urlDestino), admin.urlDestino);
+
+  // El aviso de excedente (sin congregación concreta) conserva su enlace.
+  assert.equal(eventos.conDetalle("/sistema/dashboard-supervision?anio=2026&trimestre=3", { unidad: { tipo: "PAIS", id: 2 } }),
+    "/sistema/dashboard-supervision?anio=2026&trimestre=3");
+});
+
+const enPais = (id, nombre, paisId, pais) => ({ tipo: "CONGREGACION", id, nombre, pais_id: paisId, pais });
+
+test("resumen al Obrero País: uno por país y periodo, solo con puntos de atención", async () => {
+  const bogota = enPais(3, "Bogotá", 2, "Colombia");
+  const cali = enPais(4, "Cali", 2, "Colombia");
+  const tulua = enPais(5, "Tuluá", 2, "Colombia");
+  const rosario = enPais(7, "Rosario", 6, "Argentina");
+  const lima = enPais(8, "Lima", 9, "Perú");
+  const { eventos, creadas } = crearEmisores({
+    // El obrero País 20 es además responsable de Bogotá: recibe el resumen y sus avisos, sin repetir el resumen.
+    responsablesPorCongregacion: { 3: [20] },
+    obrerosPais: { 2: [20, 20], 6: [21], 9: [22] },
+    alertas: [
+      alerta({ id: "CONGREGACION-3-INFORME_PENDIENTE", tipo: "INFORME_PENDIENTE", unidad: bogota }),
+      alerta({ id: "CONGREGACION-3-DISMINUCION-asistenciaGeneral", unidad: bogota }),
+      alerta({ id: "CONGREGACION-3-DISMINUCION-visitasTotales", unidad: bogota }),
+      alerta({ id: "CONGREGACION-4-INFORME_PENDIENTE", tipo: "INFORME_PENDIENTE", unidad: cali }),
+      // Aspecto favorable: no es un punto de atención.
+      alerta({ id: "CONGREGACION-5-INCREMENTO-x", tipo: "INCREMENTO", nivel: "INFORMATIVA", unidad: tulua }),
+      // Sin obrero: no cuenta en las estadísticas.
+      alerta({ id: "CONGREGACION-7-SIN_OBRERO", tipo: "SIN_OBRERO", unidad: rosario }),
+      alerta({ id: "CONGREGACION-7-ASUNTO_RECURRENTE-x", tipo: "ASUNTO_RECURRENTE", unidad: rosario }),
+      // Perú solo tiene aspectos favorables.
+      alerta({ id: "CONGREGACION-8-INCREMENTO-x", tipo: "INCREMENTO", nivel: "INFORMATIVA", unidad: lima }),
+    ],
+  });
+  await eventos.generarAlertasSupervision(new Date("2026-11-18T10:00:00Z"));
+
+  const resumenes = creadas.filter((c) => c.tipo === "SUPERVISION_PAIS_RESUMEN");
+  assert.equal(resumenes.length, 1, "Argentina (solo sin obrero) y Perú (solo favorables) no generan resumen");
+  const [resumen] = resumenes;
+  assert.equal(resumen.usuarioId, 20);
+  assert.equal(resumen.categoria, "INFORMATIVA");
+  assert.equal(resumen.entidadTipo, "PAIS");
+  assert.equal(resumen.entidadId, 2);
+  assert.equal(resumen.claveEvento, "SUPERVISION_PAIS:2:2026-T3");
+  assert.equal(resumen.urlDestino, "/sistema/ver-informes-pais?anio=2026&trimestre=3");
+  assert.equal(resumen.mensaje,
+    "En el tercer trimestre de 2026 hay 2 congregaciones de Colombia con puntos de atención: 2 con informe pendiente y 1 con variación a la baja.");
+  assert.doesNotMatch(resumen.mensaje, /puntaje|ranking|mejor|peor/i);
+
+  // Como responsable de Bogotá recibe además las alertas de su congregación (otros eventos).
+  assert.equal(creadas.filter((c) => c.usuarioId === 20 && c.tipo.startsWith("SUPERVISION_CIUDAD_")).length, 3);
+
+  // Repetir la tarea no duplica el resumen.
+  const total = creadas.length;
+  await eventos.generarAlertasSupervision(new Date("2026-11-19T10:00:00Z"));
+  assert.equal(creadas.length, total);
+});
+
+test("resumen al Obrero País: una congregación en singular y se puede desactivar", async () => {
+  const bogota = enPais(3, "Bogotá", 2, "Colombia");
+  const una = crearEmisores({
+    obrerosPais: { 2: [20] },
+    alertas: [alerta({ id: "CONGREGACION-3-SECCIONES_SIN_REGISTROS", tipo: "SECCIONES_SIN_REGISTROS", unidad: bogota })],
+  });
+  await una.eventos.generarAlertasSupervision(new Date("2026-11-18T10:00:00Z"));
+  assert.equal(una.creadas.length, 1);
+  assert.equal(una.creadas[0].mensaje,
+    "En el tercer trimestre de 2026 hay 1 congregación de Colombia con puntos de atención: 1 con secciones sin registros.");
+
+  const desactivado = crearEmisores({
+    obrerosPais: { 2: [20] },
+    env: { NOTIF_SUPERVISION_PAIS: "false" },
+    alertas: [alerta({ unidad: bogota })],
+  });
+  await desactivado.eventos.generarAlertasSupervision(new Date("2026-11-18T10:00:00Z"));
+  assert.equal(desactivado.creadas.length, 0);
+
+  // Sin Obrero País para ese país no se crea nada.
+  const sinObreroPais = crearEmisores({ alertas: [alerta({ unidad: bogota })] });
+  await sinObreroPais.eventos.generarAlertasSupervision(new Date("2026-11-18T10:00:00Z"));
+  assert.equal(sinObreroPais.creadas.length, 0);
 });
 
 test("solicitud aprobada/rechazada: informa a la persona que la hizo", async () => {
