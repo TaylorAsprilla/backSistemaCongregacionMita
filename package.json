@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "",
   "main": "build/app.js",
+  "engines": {
+    "node": ">=20.12.2"
+  },
   "scripts": {
     "build": "tsc && npm run copy-templates && npm run copy-assets",
     "build:dev": "tsc -w",
