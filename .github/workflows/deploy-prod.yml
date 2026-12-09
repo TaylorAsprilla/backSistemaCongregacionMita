@@ -30,7 +30,11 @@ jobs:
           cache: npm
 
       - run: npm ci
-      - run: npm test
+      # Node 20 no expande globs en `node --test`; se pasa la lista de archivos con find.
+      - name: Pruebas
+        run: |
+          npx tsc -p tsconfig.test.json
+          node --test $(find build-test/tests -name '*.test.js' | sort)
       - run: npm run build
 
       - name: Empaquetar
