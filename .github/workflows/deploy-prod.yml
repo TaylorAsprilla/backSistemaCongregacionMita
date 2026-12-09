@@ -1,0 +1,62 @@
+name: Deploy backend a Elastic Beanstalk
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-2
+  EB_APP: sistemaCMI
+  EB_ENV: Sistemacmi-env
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+      - name: Empaquetar
+        run: |
+          FILES="package.json package-lock.json Procfile build"
+          [ -d .ebextensions ] && [ -n "$(ls -A .ebextensions)" ] && FILES="$FILES .ebextensions"
+          [ -d .platform ] && FILES="$FILES .platform"
+          zip -r deploy.zip $FILES
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Subir y desplegar
+        run: |
+          VERSION="${GITHUB_SHA::8}-${GITHUB_RUN_NUMBER}"
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          BUCKET="elasticbeanstalk-${AWS_REGION}-${ACCOUNT}"
+          KEY="${EB_APP}/${VERSION}.zip"
+
+          aws s3 cp deploy.zip "s3://${BUCKET}/${KEY}"
+          aws elasticbeanstalk create-application-version \
+            --application-name "$EB_APP" --version-label "$VERSION" \
+            --source-bundle S3Bucket="$BUCKET",S3Key="$KEY"
+          aws elasticbeanstalk update-environment \
+            --environment-name "$EB_ENV" --version-label "$VERSION"
+          aws elasticbeanstalk wait environment-updated \
+            --application-name "$EB_APP" --environment-names "$EB_ENV"

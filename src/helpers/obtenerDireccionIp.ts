@@ -1,15 +1,19 @@
 import axios from "axios";
 import config from "../config/config";
+import { ubicacionConCache } from "./cacheUbicacionIp";
 
 const environment = config[process.env.NODE_ENV || "development"];
 const ipApiBaseUrl = environment.ipApi;
 
-export const obtenerUbicacionPorIP = async (
+export const obtenerUbicacionPorIP = (
   ipAddress: string,
   apiBaseUrl: string = ipApiBaseUrl
-) => {
+) => ubicacionConCache(`completa:${apiBaseUrl}:${ipAddress}`, () => consultarUbicacion(ipAddress, apiBaseUrl));
+
+const consultarUbicacion = async (ipAddress: string, apiBaseUrl: string) => {
   try {
-    const ipApiResponse = await axios.get(`${apiBaseUrl}/${ipAddress}`);
+    // Con timeout: sin él, una respuesta colgada de ip-api dejaba el login esperando indefinidamente.
+    const ipApiResponse = await axios.get(`${apiBaseUrl}/${ipAddress}`, { timeout: 2500 });
 
     if (ipApiResponse.data.status !== "success") {
       throw new Error(

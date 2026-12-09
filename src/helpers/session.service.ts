@@ -10,6 +10,7 @@ import Campo from "../models/campo.model";
 import db from "../database/connection";
 import { Op, Transaction, UniqueConstraintError, WhereOptions } from "sequelize";
 import axios from "axios";
+import { ubicacionConCache } from "./cacheUbicacionIp";
 import { SESIONES_CONFIG } from "../config/sesiones.config";
 
 /**
@@ -128,33 +129,37 @@ export const getLocationFromIP = async (ip: string): Promise<LocationInfo> => {
 
     const apiUrl = process.env.IP_API || "http://ip-api.com/json";
 
-    console.log(`Obteniendo ubicación para IP: ${ip}`);
+    // Una sola consulta por IP (ver cacheUbicacionIp.ts): en los picos de login el servicio
+    // externo limita y cada login esperaba hasta el timeout. Un fallo se propaga dentro del
+    // caché para recordarse poco tiempo, y aquí se convierte en `{}`.
+    return await ubicacionConCache<LocationInfo>(`session:${ip}`, async () => {
+      console.log(`Obteniendo ubicación para IP: ${ip}`);
 
-    const response = await axios.get(`${apiUrl}/${ip}`, {
-      params: {
-        fields: "status,message,country,regionName,city,zip,lat,lon,isp",
-      },
-      timeout: 5000, // 5 segundos timeout
+      const response = await axios.get(`${apiUrl}/${ip}`, {
+        params: {
+          fields: "status,message,country,regionName,city,zip,lat,lon,isp",
+        },
+        timeout: 2500,
+      });
+
+      const data = response.data;
+
+      if (data.status === "fail") {
+        throw new Error(`Error en IP-API: ${data.message}`);
+      }
+
+      console.log(`Ubicación obtenida: ${data.city}, ${data.country}`);
+
+      return {
+        pais: data.country || null,
+        ciudad: data.city || null,
+        region: data.regionName || null,
+        codigoPostal: data.zip || null,
+        latitud: data.lat || null,
+        longitud: data.lon || null,
+        isp: data.isp || null,
+      };
     });
-
-    const data = response.data;
-
-    if (data.status === "fail") {
-      console.error(`Error en IP-API: ${data.message}`);
-      return {};
-    }
-
-    console.log(`Ubicación obtenida: ${data.city}, ${data.country}`);
-
-    return {
-      pais: data.country || null,
-      ciudad: data.city || null,
-      region: data.regionName || null,
-      codigoPostal: data.zip || null,
-      latitud: data.lat || null,
-      longitud: data.lon || null,
-      isp: data.isp || null,
-    };
   } catch (error) {
     console.error("Error al obtener ubicación desde IP:", error);
     // Retornar objeto vacío en caso de error, no bloquear el login
@@ -218,7 +223,7 @@ export const invalidateAllUserSessions = async (
  * activas anteriores antes de crear la nueva sesión.
  *
  * Garantías multi-instancia:
- *   1. Transacción con aislamiento SERIALIZABLE.
+ *   1. Transacción con aislamiento REPEATABLE READ.
  *   2. SELECT FOR UPDATE bloquea las filas de la entidad hasta el commit,
  *      serializando requests concurrentes en el mismo usuario.
  *   3. El unique index en la columna generada `_normalUserGuard` /
@@ -257,10 +262,12 @@ export const createUserSession = async (
   const deviceInfo = parseDeviceInfo(userAgent);
   const locationInfo = await getLocationFromIP(ip);
 
-  // Transacción SERIALIZABLE: garantiza que dos logins concurrentes del mismo
-  // usuario no generen dos sesiones NORMAL activas en entornos multi-instancia.
+  // REPEATABLE READ (nivel por defecto de InnoDB). La exclusión de dos logins concurrentes del
+  // mismo usuario la dan el SELECT ... FOR UPDATE y el índice único de sesión NORMAL activa
+  // (con reintento ante UniqueConstraintError). SERIALIZABLE convertía además cada lectura en
+  // bloqueante y, en los picos de login, generaba esperas y deadlocks entre usuarios distintos.
   const transaction = await db.transaction({
-    isolationLevel: Transaction.ISOLATION_LEVELS.SERIALIZABLE,
+    isolationLevel: Transaction.ISOLATION_LEVELS.REPEATABLE_READ,
   });
 
   try {

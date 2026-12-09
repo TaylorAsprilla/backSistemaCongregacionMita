@@ -605,6 +605,8 @@ export const crearSolicitudMultimedia = async (req: Request, res: Response) => {
 
     const solicitudDeAcceso = SolicitudMultimedia.build({
       ...body,
+      // La columna enfermedadCronica es NOT NULL: si no aplica (razón distinta a enfermedad) se guarda en false.
+      enfermedadCronica: body.enfermedadCronica ?? false,
       fechaAprobacion: null,
       duracionAprobadaDias: null,
     });

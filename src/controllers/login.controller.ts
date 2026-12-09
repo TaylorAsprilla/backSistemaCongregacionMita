@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
+import bcryptNativo from "bcrypt";
 import CategoriaProfesion from "../models/categoriaProfesion.model";
 import Usuario from "../models/usuario.model";
 import generarJWT from "../helpers/tokenJwt";
@@ -1657,8 +1658,10 @@ async function verificarCongregacion(email: string) {
   });
 }
 
+// La comparación del login usa bcrypt nativo (hilos de libuv): bcryptjs es JavaScript puro y,
+// con cientos de logins a la vez, saturaba el hilo principal. Los hashes son compatibles.
 async function verificarPassword(password: string, hashedPassword: string) {
-  return bcrypt.compare(String(password ?? ""), hashedPassword);
+  return bcryptNativo.compare(String(password ?? ""), hashedPassword);
 }
 
 const MSG_CREDENCIALES_INVALIDAS = "Usuario o contraseña no válidos";
