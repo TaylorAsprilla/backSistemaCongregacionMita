@@ -15,8 +15,8 @@ concurrency:
 
 env:
   AWS_REGION: us-east-2
-  EB_APP: sistemaCMI
-  EB_ENV: Sistemacmi-env
+  EB_APP: "SistemasCMIV8-env "   # OJO: el nombre real en AWS termina con un espacio
+  EB_ENV: SistemasCMIV8-env-env
 
 jobs:
   deploy:
@@ -54,7 +54,7 @@ jobs:
           VERSION="${GITHUB_SHA::8}-${GITHUB_RUN_NUMBER}"
           ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
           BUCKET="elasticbeanstalk-${AWS_REGION}-${ACCOUNT}"
-          KEY="${EB_APP}/${VERSION}.zip"
+          KEY="eb-deploy/${VERSION}.zip"
 
           aws s3 cp deploy.zip "s3://${BUCKET}/${KEY}"
           aws elasticbeanstalk create-application-version \
