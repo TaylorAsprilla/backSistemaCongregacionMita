@@ -99,16 +99,25 @@ test("el conteo de eliminados solo se informa al pedirlo (ADMINISTRADOR)", async
   assert.deepEqual(consulta.where.estado[operador], ["ACTIVO", "TRANSCENDIO"]);
 });
 
-test("la sección de eliminados trae la fecha de eliminación; null si no hay auditoría", async (t) => {
+test("la sección de eliminados trae fecha y quién eliminó (el último registro); null si no hay auditoría", async (t) => {
   let consulta: any;
   t.mock.method(AuditoriaUsuario, "findAll", async (opciones: any) => {
     consulta = opciones;
-    return [{ usuario_id: 5, fecha: "2026-05-01T10:00:00.000Z" }];
+    // Más reciente primero: el feligrés 5 se eliminó dos veces, vale la última (actor 9).
+    return [
+      { usuario_id: 5, usuarioQueRegistra_id: 9, createdAt: "2026-05-01T10:00:00.000Z" },
+      { usuario_id: 5, usuarioQueRegistra_id: 8, createdAt: "2026-01-01T10:00:00.000Z" },
+    ];
   });
+  t.mock.method(Usuario, "findAll", async () => [
+    { id: 9, primerNombre: "Luis", segundoNombre: "", primerApellido: "Gómez", segundoApellido: null, numeroCelular: "+573001112233" },
+  ]);
   const lista: any[] = await prepararListaCenso([fila({ id: 5 }), fila({ id: 6 })], "ELIMINADO" as any);
 
   assert.equal(consulta.where.accion, "ELIMINACION");
   assert.equal(lista[0].fechaEliminacion, "2026-05-01T10:00:00.000Z");
+  assert.deepEqual(lista[0].eliminadoPor, { id: 9, nombre: "Luis Gómez", numeroCelular: "+573001112233" });
   assert.equal(lista[1].fechaEliminacion, null);
+  assert.equal(lista[1].eliminadoPor, null);
   assert.equal("fechaTranscendio" in lista[0], false);
 });

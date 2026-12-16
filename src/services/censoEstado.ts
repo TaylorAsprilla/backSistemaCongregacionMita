@@ -105,9 +105,64 @@ const agregarFechaDeAccion = async <T extends { toJSON: () => any }>(
 export const agregarFechaTranscendio = <T extends { toJSON: () => any }>(usuarios: T[]) =>
   agregarFechaDeAccion(usuarios, AUDITORIAUSUARIO_ENUM.TRANSCENDIO, "fechaTranscendio");
 
-/** Fecha en que se registró que el feligrés fue eliminado (`fechaEliminacion`). */
-export const agregarFechaEliminacion = <T extends { toJSON: () => any }>(usuarios: T[]) =>
-  agregarFechaDeAccion(usuarios, AUDITORIAUSUARIO_ENUM.ELIMINACION, "fechaEliminacion");
+/**
+ * Añade a cada feligrés eliminado la fecha de su eliminación (`fechaEliminacion`) y quién la hizo
+ * (`eliminadoPor`: id, nombre y celular), según la última acción ELIMINACION de la auditoría.
+ * Ambos son null si no hay registro (datos anteriores a la auditoría). Solo la ve el ADMINISTRADOR.
+ */
+export const agregarFechaEliminacion = async <T extends { toJSON: () => any }>(usuarios: T[]) => {
+  const datos = usuarios.map((usuario) => usuario.toJSON());
+  const ids = datos.map((usuario) => Number(usuario.id)).filter((id) => Number.isInteger(id) && id > 0);
+  if (!ids.length) return datos;
+
+  const registros = (await AuditoriaUsuario.findAll({
+    attributes: ["usuario_id", "usuarioQueRegistra_id", "createdAt"],
+    where: { accion: AUDITORIAUSUARIO_ENUM.ELIMINACION, usuario_id: { [Op.in]: ids } },
+    order: [
+      ["createdAt", "DESC"],
+      ["id", "DESC"],
+    ],
+    raw: true,
+  })) as unknown as { usuario_id: number; usuarioQueRegistra_id: number; createdAt: Date | string | null }[];
+
+  // Ordenados del más reciente al más antiguo: se conserva el primero de cada feligrés.
+  const ultimoPorUsuario = new Map<number, (typeof registros)[number]>();
+  for (const registro of registros) {
+    if (!ultimoPorUsuario.has(Number(registro.usuario_id))) ultimoPorUsuario.set(Number(registro.usuario_id), registro);
+  }
+
+  const idsActores = [...new Set([...ultimoPorUsuario.values()].map((r) => Number(r.usuarioQueRegistra_id)))].filter(
+    (id) => Number.isInteger(id) && id > 0,
+  );
+  const actores = idsActores.length
+    ? ((await Usuario.findAll({
+        attributes: ["id", "primerNombre", "segundoNombre", "primerApellido", "segundoApellido", "numeroCelular"],
+        where: { id: { [Op.in]: idsActores } },
+        raw: true,
+      })) as unknown as Record<string, any>[])
+    : [];
+  const actorPorId = new Map(actores.map((actor) => [Number(actor.id), actor]));
+
+  return datos.map((usuario) => {
+    const registro = ultimoPorUsuario.get(Number(usuario.id));
+    const actor = registro ? actorPorId.get(Number(registro.usuarioQueRegistra_id)) : undefined;
+    return {
+      ...usuario,
+      fechaEliminacion: registro?.createdAt ?? null,
+      eliminadoPor: registro
+        ? {
+            id: Number(registro.usuarioQueRegistra_id),
+            nombre: actor
+              ? [actor.primerNombre, actor.segundoNombre, actor.primerApellido, actor.segundoApellido]
+                  .filter(Boolean)
+                  .join(" ")
+              : null,
+            numeroCelular: actor?.numeroCelular || null,
+          }
+        : null,
+    };
+  });
+};
 
 /** Lista para responder: en la sección de transcendidos incluye la fecha. */
 export const prepararListaCenso = async <T extends { toJSON: () => any }>(
