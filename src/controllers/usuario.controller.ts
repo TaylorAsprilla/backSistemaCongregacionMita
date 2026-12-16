@@ -15,6 +15,7 @@ import {
 } from "../database/usuario.associations";
 import { col, fn, Model, Op, Transaction, where } from "sequelize";
 import { AUDITORIAUSUARIO_ENUM } from "../enum/auditoriaUsuario.enum";
+import AuditoriaUsuario from "../models/auditoriaUsuario.model";
 import Congregacion from "../models/congregacion.model";
 import Pais from "../models/pais.model";
 import Campo from "../models/campo.model";
@@ -1181,8 +1182,9 @@ export const actualizarUsuario = async (req: CustomRequest, res: Response) => {
       });
     }
 
+    const estadoAnterior = usuario.getDataValue("estado") as ESTADO_USUARIO_ENUM | undefined;
     const accionAuditoriaEstado = getAuditoriaAccionPorEstado(
-      usuario.getDataValue("estado") as ESTADO_USUARIO_ENUM | undefined,
+      estadoAnterior,
       campos.estado as ESTADO_USUARIO_ENUM | undefined,
     );
 
@@ -1248,6 +1250,9 @@ export const actualizarUsuario = async (req: CustomRequest, res: Response) => {
         idUsuarioActual,
         accionAuditoriaEstado ?? AUDITORIAUSUARIO_ENUM.ACTUALIZACION,
         transaction,
+        accionAuditoriaEstado
+          ? { estadoAnterior, estadoNuevo: campos.estado as string }
+          : undefined,
       );
     });
 
@@ -1744,8 +1749,15 @@ const cambiarEstadoUsuario = async (
       return { usuario, cambiado: false };
     }
 
+    const estadoAnterior = usuario.getDataValue("estado") as ESTADO_USUARIO_ENUM;
+    // Si ya estaba en ese estado no hay cambio que auditar (evita filas repetidas, p. ej. otra fecha de transcendió).
+    if (estadoAnterior === estado) return { usuario, cambiado: false };
+
     await usuario.update({ estado }, { transaction });
-    await auditoriaUsuario(usuarioId, idUsuarioActual, accion, transaction);
+    await auditoriaUsuario(usuarioId, idUsuarioActual, accion, transaction, {
+      estadoAnterior,
+      estadoNuevo: estado,
+    });
     return { usuario, cambiado: true };
   });
 
@@ -1926,5 +1938,66 @@ export const buscarCorreoElectronico = async (req: Request, res: Response) => {
       error,
       msg: "Hable con el administrador",
     });
+  }
+};
+
+/**
+ * GET /api/usuarios/:id/auditoria (solo ADMINISTRADOR).
+ * Historial de acciones sobre un feligrés: qué se hizo, quién lo hizo y cuándo. En los cambios de
+ * estado incluye el estado anterior y el nuevo. Los registros anteriores a la migración 021 los traen en null.
+ */
+export const getAuditoriaDeUsuario = async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ ok: false, msg: "El id del usuario no es válido." });
+  }
+
+  try {
+    const { limit, offset } = leerPaginacion(req.query);
+    const { count, rows } = await AuditoriaUsuario.findAndCountAll({
+      where: { usuario_id: id },
+      order: [
+        ["createdAt", "DESC"],
+        ["id", "DESC"],
+      ],
+      limit,
+      offset,
+      raw: true,
+    });
+
+    const registros = rows as unknown as Record<string, any>[];
+    const idsActores = [...new Set(registros.map((r) => Number(r.usuarioQueRegistra_id)))];
+    const actores = idsActores.length
+      ? await Usuario.findAll({
+          attributes: ["id", "primerNombre", "segundoNombre", "primerApellido", "segundoApellido"],
+          where: { id: { [Op.in]: idsActores } },
+          raw: true,
+        })
+      : [];
+    const nombrePorId = new Map(
+      (actores as unknown as Record<string, any>[]).map((u) => [
+        Number(u.id),
+        [u.primerNombre, u.segundoNombre, u.primerApellido, u.segundoApellido].filter(Boolean).join(" "),
+      ]),
+    );
+
+    return res.json({
+      ok: true,
+      total: count,
+      auditoria: registros.map((r) => ({
+        id: r.id,
+        accion: r.accion,
+        estadoAnterior: r.estado_anterior ?? null,
+        estadoNuevo: r.estado_nuevo ?? null,
+        fecha: r.createdAt,
+        realizadoPor: {
+          id: r.usuarioQueRegistra_id,
+          nombre: nombrePorId.get(Number(r.usuarioQueRegistra_id)) ?? null,
+        },
+      })),
+    });
+  } catch (error) {
+    console.error("Error al consultar la auditoría del usuario:", (error as Error)?.message);
+    return res.status(500).json({ ok: false, msg: "Hable con el administrador" });
   }
 };

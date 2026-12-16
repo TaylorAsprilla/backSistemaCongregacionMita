@@ -16,6 +16,7 @@ import {
   buscarNumerosMitas,
   buscarPorNumeroDocumento,
   buscarPorNumeroMita,
+  getAuditoriaDeUsuario,
 } from "../controllers/usuario.controller";
 import validarCampos from "../middlewares/validar-campos";
 import validarJWT from "../middlewares/validar-jwt";
@@ -34,6 +35,8 @@ const router = Router();
 // ==========================================
 router.get("/", validarJWT, exigirPermisos(GRUPO.CENSO_GLOBAL), getUsuarios);
 router.get("/todos", validarJWT, exigirPermisos(PERMISO.ADMINISTRADOR), getTodosLosUsuarios);
+// Historial de acciones (quién, qué, cuándo, estados) sobre un feligrés: solo ADMINISTRADOR.
+router.get("/:id/auditoria", validarJWT, exigirPermisos(PERMISO.ADMINISTRADOR), getAuditoriaDeUsuario);
 
 // Ruta para obtener usuarios con TODA la información completa y todas las relaciones
 router.get("/completo", validarJWT, exigirPermisos(GRUPO.GESTION_FELIGRESES), getUsuariosCompleto);

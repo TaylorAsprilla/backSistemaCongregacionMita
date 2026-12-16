@@ -33,6 +33,16 @@ const AuditoriaUsuario = db.define(
       allowNull: false,
       comment: "Usuario que realiza la accion",
     },
+    estado_anterior: {
+      type: DataTypes.STRING(20),
+      allowNull: true,
+      comment: "Estado del usuario antes de la acción (solo si la acción cambió el estado)",
+    },
+    estado_nuevo: {
+      type: DataTypes.STRING(20),
+      allowNull: true,
+      comment: "Estado del usuario después de la acción (solo si la acción cambió el estado)",
+    },
   },
   {
     freezeTableName: true,

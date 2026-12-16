@@ -114,13 +114,16 @@ export async function auditoriaUsuario(
   usuario_id: number,
   usuarioQueRegistra_id: number,
   accion: AUDITORIAUSUARIO_ENUM,
-  transaction: any
+  transaction: any,
+  cambioDeEstado?: { estadoAnterior?: string | null; estadoNuevo?: string | null }
 ) {
   await AuditoriaUsuario.create(
     {
       accion,
       usuario_id,
       usuarioQueRegistra_id,
+      estado_anterior: cambioDeEstado?.estadoAnterior ?? null,
+      estado_nuevo: cambioDeEstado?.estadoNuevo ?? null,
     },
     { transaction }
   );
