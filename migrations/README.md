@@ -44,6 +44,20 @@ mysql -u <usuario_dev> -p <base_dev> < migrations/NNN-nombre.sql
 
 ## Migraciones Disponibles
 
+### 021-auditoria-usuario-estados.sql
+
+Agrega `auditoriaUsuario.estado_anterior` y `estado_nuevo` (`VARCHAR(20) NULL`). Se llenan
+cuando una acción cambia `usuario.estado` (activar, eliminar, transcender, duplicado), para
+saber qué usuario hizo el cambio y de qué estado a cuál. Las filas anteriores quedan en
+`NULL`. Es idempotente. Lo consulta `GET /api/usuarios/:id/auditoria` (solo ADMINISTRADOR).
+
+**Orden de despliegue:** aplicar ANTES del backend: el modelo escribe las columnas y, sin
+ellas, fallan las altas y los cambios de estado de usuarios.
+
+**Verificación:** `SHOW COLUMNS FROM auditoriaUsuario LIKE 'estado_%';` (dos filas, `Null = YES`).
+
+**Rollback:** `ALTER TABLE auditoriaUsuario DROP COLUMN estado_anterior, DROP COLUMN estado_nuevo;`
+
 ### 020-usuario-idioma-preferido.sql
 
 Agrega `usuario.idioma_preferido` (`VARCHAR(5) NULL`), donde se guarda el idioma que el
