@@ -50,13 +50,17 @@ import {
   GRUPO,
   motivoRechazoGestionDeCuenta,
   obtenerContextoAutorizacion,
+  PERMISO,
+  responderSinPermiso,
   tieneAlgunPermiso,
   obtenerIdPermisoAdministrador,
   obtenerPermisosDeUsuario,
 } from "../services/autorizacion/permisos";
 import {
   contarCensoPorEstado,
+  EstadoCensoGeneral,
   leerEstadoCenso,
+  pideCensoDeEliminados,
   prepararListaCenso,
 } from "../services/censoEstado";
 
@@ -185,8 +189,15 @@ const leerPaginacion = (query: Request["query"]) => {
 
 export const getUsuarios = async (req: Request, res: Response) => {
   try {
-    // `?estado=TRANSCENDIO` devuelve la sección de feligreses que transcendieron.
-    const estadoCenso = leerEstadoCenso(req.query.estado);
+    // `?estado=TRANSCENDIO` devuelve la sección de feligreses que transcendieron y `?estado=ELIMINADO`
+    // la de eliminados, que solo ve el ADMINISTRADOR exacto (los demás roles reciben 403).
+    const contexto = await obtenerContextoAutorizacion(req as CustomRequest);
+    const esAdministrador = tieneAlgunPermiso(contexto, [PERMISO.ADMINISTRADOR]);
+    const pideEliminados = pideCensoDeEliminados(req.query.estado);
+    if (pideEliminados && !esAdministrador) return responderSinPermiso(res);
+    const estadoCenso: EstadoCensoGeneral = pideEliminados
+      ? ESTADO_USUARIO_ENUM.ELIMINADO
+      : leerEstadoCenso(req.query.estado);
     // Obtener todos los usuarios asociados a esta congregación
     const { count, rows } = await Usuario.findAndCountAll({
       distinct: true,
@@ -258,7 +269,7 @@ export const getUsuarios = async (req: Request, res: Response) => {
       totalUsuarios: count,
       estado: estadoCenso,
       // Activos y transcendidos del mismo censo, siempre por separado.
-      resumen: await contarCensoPorEstado(),
+      resumen: await contarCensoPorEstado({}, esAdministrador),
       msg: "Usuarios registrados con paginación",
     });
   } catch (error) {

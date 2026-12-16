@@ -7,6 +7,7 @@ import {
   armarResumenCenso,
   contarCensoPorEstado,
   leerEstadoCenso,
+  pideCensoDeEliminados,
   prepararListaCenso,
   seIndicoEstadoCenso,
 } from "../src/services/censoEstado";
@@ -69,4 +70,45 @@ test("el censo de activos no consulta la auditoría", async (t) => {
   await prepararListaCenso(activos, "TRANSCENDIO" as any);
   assert.equal(auditoria.mock.callCount(), 1);
   assert.deepEqual(await agregarFechaTranscendio([]), []);
+});
+
+test("ELIMINADO solo se pide de forma expresa y leerEstadoCenso nunca lo devuelve", () => {
+  assert.equal(pideCensoDeEliminados(" eliminado "), true);
+  assert.equal(pideCensoDeEliminados("TRANSCENDIO"), false);
+  assert.equal(pideCensoDeEliminados(undefined), false);
+  assert.equal(leerEstadoCenso("ELIMINADO"), "ACTIVO", "los demás censos no listan eliminados");
+});
+
+test("el conteo de eliminados solo se informa al pedirlo (ADMINISTRADOR)", async (t) => {
+  let consulta: any;
+  t.mock.method(Usuario, "findAll", async (opciones: any) => {
+    consulta = opciones;
+    return [
+      { estado: "ACTIVO", total: 3 },
+      { estado: "ELIMINADO", total: 2 },
+    ];
+  });
+
+  const conEliminados = await contarCensoPorEstado({}, true);
+  assert.deepEqual(conEliminados, { activos: 3, transcendieron: 0, eliminados: 2 });
+  const [operador] = Object.getOwnPropertySymbols(consulta.where.estado);
+  assert.deepEqual(consulta.where.estado[operador], ["ACTIVO", "TRANSCENDIO", "ELIMINADO"]);
+
+  const sinEliminados = await contarCensoPorEstado();
+  assert.equal("eliminados" in sinEliminados, false, "el resto de roles no recibe la clave");
+  assert.deepEqual(consulta.where.estado[operador], ["ACTIVO", "TRANSCENDIO"]);
+});
+
+test("la sección de eliminados trae la fecha de eliminación; null si no hay auditoría", async (t) => {
+  let consulta: any;
+  t.mock.method(AuditoriaUsuario, "findAll", async (opciones: any) => {
+    consulta = opciones;
+    return [{ usuario_id: 5, fecha: "2026-05-01T10:00:00.000Z" }];
+  });
+  const lista: any[] = await prepararListaCenso([fila({ id: 5 }), fila({ id: 6 })], "ELIMINADO" as any);
+
+  assert.equal(consulta.where.accion, "ELIMINACION");
+  assert.equal(lista[0].fechaEliminacion, "2026-05-01T10:00:00.000Z");
+  assert.equal(lista[1].fechaEliminacion, null);
+  assert.equal("fechaTranscendio" in lista[0], false);
 });
