@@ -7,6 +7,7 @@ import {
   exigirPermisosParaEscritura,
   motivoRechazoGestionDeCuenta,
   normalizarPermiso,
+  soloTienePermisosMultimedia,
   tieneAlgunPermiso,
 } from "../src/services/autorizacion/permisos";
 import {
@@ -172,4 +173,19 @@ test("TRUST_PROXY: número de saltos, false o, por defecto, true", () => {
   assert.equal(leerTrustProxy("2"), 2);
   assert.equal(leerTrustProxy("false"), false);
   assert.equal(leerTrustProxy("cualquiera"), true);
+});
+
+test("solo-multimedia: únicamente si TODOS sus permisos son de multimedia", () => {
+  const ctx = (esUsuario: boolean, ...nombres: string[]) => ({
+    esUsuario,
+    permisos: nombres.map((nombre, i) => permiso(i + 1, nombre)),
+  });
+
+  assert.equal(soloTienePermisosMultimedia(ctx(true, "MULTIMEDIA")), true);
+  assert.equal(soloTienePermisosMultimedia(ctx(true, "Multimedia", "Administrador Multimedia")), true);
+  assert.equal(soloTienePermisosMultimedia(ctx(true, "APROBADOR MULTIMEDIA")), true);
+  assert.equal(soloTienePermisosMultimedia(ctx(true, "MULTIMEDIA", "OBRERO CIUDAD")), false, "otro permiso: edita");
+  assert.equal(soloTienePermisosMultimedia(ctx(true, "ADMINISTRADOR", "MULTIMEDIA")), false);
+  assert.equal(soloTienePermisosMultimedia(ctx(true)), false, "sin permisos no es solo multimedia");
+  assert.equal(soloTienePermisosMultimedia(ctx(false, "MULTIMEDIA")), false, "QR/congregación no es usuario");
 });
