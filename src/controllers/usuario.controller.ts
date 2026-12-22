@@ -52,6 +52,7 @@ import {
   obtenerContextoAutorizacion,
   PERMISO,
   responderSinPermiso,
+  soloTienePermisosMultimedia,
   tieneAlgunPermiso,
   obtenerIdPermisoAdministrador,
   obtenerPermisosDeUsuario,
@@ -1183,6 +1184,15 @@ export const actualizarUsuario = async (req: CustomRequest, res: Response) => {
   if (id === idUsuarioActual) delete campos.estado;
 
   try {
+    // Quien solo tiene permisos de multimedia consulta su perfil, pero no cambia sus datos.
+    if (soloTienePermisosMultimedia(await obtenerContextoAutorizacion(req))) {
+      return res.status(403).json({
+        ok: false,
+        code: "PERFIL_SOLO_LECTURA",
+        msg: "Con permisos de multimedia no puede modificar la información del perfil.",
+      });
+    }
+
     if (!(await autorizarSobreUsuario(req, res, id))) return;
 
     const usuario = await Usuario.findByPk(id);

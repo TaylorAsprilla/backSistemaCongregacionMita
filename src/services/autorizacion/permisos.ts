@@ -181,6 +181,25 @@ export const tieneAlgunPermiso = (
   return contexto.permisos.some((permiso) => buscados.has(normalizarPermiso(permiso.nombre)));
 };
 
+/** Permisos de multimedia: quien solo tiene estos no gestiona feligreses ni edita datos del perfil. */
+export const PERMISOS_SOLO_MULTIMEDIA: readonly string[] = [
+  PERMISO.MULTIMEDIA,
+  PERMISO.ADMINISTRADOR_MULTIMEDIA,
+  PERMISO.APROBADOR_MULTIMEDIA,
+];
+
+/**
+ * ¿Es una sesión de usuario cuyos permisos son todos de multimedia? Si tiene algún otro permiso
+ * (obrero, supervisor, administrador…) o ninguno, devuelve false.
+ */
+export const soloTienePermisosMultimedia = (
+  contexto: Pick<ContextoAutorizacion, "esUsuario" | "permisos">,
+): boolean => {
+  if (!contexto.esUsuario || contexto.permisos.length === 0) return false;
+  const multimedia = new Set(PERMISOS_SOLO_MULTIMEDIA.map(normalizarPermiso));
+  return contexto.permisos.every((permiso) => multimedia.has(normalizarPermiso(permiso.nombre)));
+};
+
 export const responderSinPermiso = (res: Response) =>
   res.status(403).json({
     ok: false,
