@@ -546,7 +546,6 @@ export const forgotPassword = async (req: Request, res: Response) => {
   const mensaje =
     "Verifique su correo electrónico para obtener el enlace para restablecer su contraseña";
 
-  let emailStatus = "OK";
   let usuario: any;
   let token: any;
   let email: string = "";
@@ -574,7 +573,16 @@ export const forgotPassword = async (req: Request, res: Response) => {
 
     // Generar token de reset con sessionId temporal
     const sessionId = uuidv4();
-    const email = usuario.getDataValue("email") || "";
+    // Se asigna a la variable externa (no se declara otra): es el destinatario del correo.
+    email = usuario.getDataValue("email") || "";
+
+    // Sin correo registrado no hay a dónde enviar el enlace: se avisa en vez de fingir el envío.
+    if (!email) {
+      return res.status(400).json({
+        ok: false,
+        msg: "La cuenta no tiene un correo electrónico registrado. Comuníquese con el administrador.",
+      });
+    }
 
     token = await generarJWT(
       usuario.getDataValue("id"),
@@ -603,12 +611,10 @@ export const forgotPassword = async (req: Request, res: Response) => {
     linkVerificarToken = verificarLink + token;
 
     nombre = isUsuario
-      ? `
-      ${usuario.getDataValue("primerNombre")} 
-      ${usuario.getDataValue("segundoNombre")} 
-      ${usuario.getDataValue("primerApellido")} 
-      ${usuario.getDataValue("segundoApellido")}
-      `
+      ? ["primerNombre", "segundoNombre", "primerApellido", "segundoApellido"]
+          .map((campo) => usuario.getDataValue(campo))
+          .filter(Boolean)
+          .join(" ")
       : usuario.getDataValue("congregacion");
   } catch (error) {
     console.error("Error al preparar el restablecimiento de contraseña:", (error as Error)?.message);
@@ -719,9 +725,10 @@ export const forgotPassword = async (req: Request, res: Response) => {
                 <b>Congregación Mita, Inc.</b>
               </p>
             </div>`;
-    enviarEmail(email, "Restablece tu contraseña", html);
+    // exigirEntrega: si el servidor de correo no acepta el mensaje, se informa en vez de responder "OK".
+    await enviarEmail(email, "Restablece tu contraseña", html, undefined, true);
   } catch (error) {
-    emailStatus = "False";
+    console.error("No se pudo enviar el correo de restablecimiento:", (error as Error)?.message);
     return res.status(500).json({
       ok: false,
       msg: "No se pudo enviar el correo electrónico",
