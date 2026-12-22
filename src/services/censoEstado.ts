@@ -75,49 +75,23 @@ export const contarCensoPorEstado = async (
 };
 
 /**
- * Añade a cada feligrés la fecha de su última acción de auditoría `accion` bajo la clave `campo`.
- * Es null si no hay registro (datos anteriores a la auditoría). Devuelve objetos planos.
+ * Añade a cada feligrés la fecha de su última acción de auditoría `accion` (bajo `campoFecha`) y quién
+ * la hizo (bajo `campoActor`: id, nombre y celular de `usuarioQueRegistra`). Ambos son null si no hay
+ * registro (datos anteriores a la auditoría). Devuelve objetos planos.
  */
-const agregarFechaDeAccion = async <T extends { toJSON: () => any }>(
+const agregarFechaYActor = async <T extends { toJSON: () => any }>(
   usuarios: T[],
   accion: AUDITORIAUSUARIO_ENUM,
-  campo: string,
+  campoFecha: string,
+  campoActor: string,
 ) => {
   const datos = usuarios.map((usuario) => usuario.toJSON());
   const ids = datos.map((usuario) => Number(usuario.id)).filter((id) => Number.isInteger(id) && id > 0);
   if (!ids.length) return datos;
 
   const registros = (await AuditoriaUsuario.findAll({
-    attributes: ["usuario_id", [fn("MAX", col("createdAt")), "fecha"]],
-    where: { accion, usuario_id: { [Op.in]: ids } },
-    group: ["usuario_id"],
-    raw: true,
-  })) as unknown as { usuario_id: number; fecha: Date | string | null }[];
-
-  const fechaPorUsuario = new Map(registros.map((r) => [Number(r.usuario_id), r.fecha ?? null]));
-  return datos.map((usuario) => ({
-    ...usuario,
-    [campo]: fechaPorUsuario.get(Number(usuario.id)) ?? null,
-  }));
-};
-
-/** Fecha en que se registró que el feligrés transcendió (`fechaTranscendio`). */
-export const agregarFechaTranscendio = <T extends { toJSON: () => any }>(usuarios: T[]) =>
-  agregarFechaDeAccion(usuarios, AUDITORIAUSUARIO_ENUM.TRANSCENDIO, "fechaTranscendio");
-
-/**
- * Añade a cada feligrés eliminado la fecha de su eliminación (`fechaEliminacion`) y quién la hizo
- * (`eliminadoPor`: id, nombre y celular), según la última acción ELIMINACION de la auditoría.
- * Ambos son null si no hay registro (datos anteriores a la auditoría). Solo la ve el ADMINISTRADOR.
- */
-export const agregarFechaEliminacion = async <T extends { toJSON: () => any }>(usuarios: T[]) => {
-  const datos = usuarios.map((usuario) => usuario.toJSON());
-  const ids = datos.map((usuario) => Number(usuario.id)).filter((id) => Number.isInteger(id) && id > 0);
-  if (!ids.length) return datos;
-
-  const registros = (await AuditoriaUsuario.findAll({
     attributes: ["usuario_id", "usuarioQueRegistra_id", "createdAt"],
-    where: { accion: AUDITORIAUSUARIO_ENUM.ELIMINACION, usuario_id: { [Op.in]: ids } },
+    where: { accion, usuario_id: { [Op.in]: ids } },
     order: [
       ["createdAt", "DESC"],
       ["id", "DESC"],
@@ -148,8 +122,8 @@ export const agregarFechaEliminacion = async <T extends { toJSON: () => any }>(u
     const actor = registro ? actorPorId.get(Number(registro.usuarioQueRegistra_id)) : undefined;
     return {
       ...usuario,
-      fechaEliminacion: registro?.createdAt ?? null,
-      eliminadoPor: registro
+      [campoFecha]: registro?.createdAt ?? null,
+      [campoActor]: registro
         ? {
             id: Number(registro.usuarioQueRegistra_id),
             nombre: actor
@@ -163,6 +137,17 @@ export const agregarFechaEliminacion = async <T extends { toJSON: () => any }>(u
     };
   });
 };
+
+/** Fecha en que se registró que el feligrés transcendió (`fechaTranscendio`) y quién lo registró (`transcendidoPor`). */
+export const agregarFechaTranscendio = <T extends { toJSON: () => any }>(usuarios: T[]) =>
+  agregarFechaYActor(usuarios, AUDITORIAUSUARIO_ENUM.TRANSCENDIO, "fechaTranscendio", "transcendidoPor");
+
+/**
+ * Fecha de eliminación (`fechaEliminacion`) y quién eliminó (`eliminadoPor`), según la última acción
+ * ELIMINACION de la auditoría. Solo la ve el ADMINISTRADOR.
+ */
+export const agregarFechaEliminacion = <T extends { toJSON: () => any }>(usuarios: T[]) =>
+  agregarFechaYActor(usuarios, AUDITORIAUSUARIO_ENUM.ELIMINACION, "fechaEliminacion", "eliminadoPor");
 
 /** Lista para responder: en la sección de transcendidos incluye la fecha. */
 export const prepararListaCenso = async <T extends { toJSON: () => any }>(

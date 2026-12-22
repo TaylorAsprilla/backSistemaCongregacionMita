@@ -50,15 +50,20 @@ test("el conteo respeta el ámbito y solo considera activos y transcendidos", as
   assert.deepEqual(consulta.group, ["estado"]);
 });
 
-test("la sección de transcendidos trae la fecha en que se registró; null si no hay auditoría", async (t) => {
+test("la sección de transcendidos trae la fecha y quién lo registró; null si no hay auditoría", async (t) => {
   t.mock.method(AuditoriaUsuario, "findAll", async () => [
-    { usuario_id: 5, fecha: "2026-03-10T12:00:00.000Z" },
+    { usuario_id: 5, usuarioQueRegistra_id: 9, createdAt: "2026-03-10T12:00:00.000Z" },
+  ]);
+  t.mock.method(Usuario, "findAll", async () => [
+    { id: 9, primerNombre: "Luis", segundoNombre: "", primerApellido: "Gómez", segundoApellido: null, numeroCelular: "+573001112233" },
   ]);
   const lista = await agregarFechaTranscendio([fila({ id: 5, primerNombre: "Ana" }), fila({ id: 6 })]);
 
   assert.equal(lista[0].fechaTranscendio, "2026-03-10T12:00:00.000Z");
   assert.equal(lista[0].primerNombre, "Ana");
+  assert.deepEqual(lista[0].transcendidoPor, { id: 9, nombre: "Luis Gómez", numeroCelular: "+573001112233" });
   assert.equal(lista[1].fechaTranscendio, null);
+  assert.equal(lista[1].transcendidoPor, null);
 });
 
 test("el censo de activos no consulta la auditoría", async (t) => {
