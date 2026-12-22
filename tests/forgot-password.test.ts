@@ -1,6 +1,8 @@
+import "./soporte/mailer-falso";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as emailHelper from "../src/helpers/email";
+import * as tokenHelper from "../src/helpers/tokenJwt";
 import Usuario from "../src/models/usuario.model";
 import { forgotPassword } from "../src/controllers/login.controller";
 
@@ -25,7 +27,11 @@ const usuarioConCorreo = (email: string | null) => ({
     ],
 });
 
+// La firma del token depende de secretos de entorno que no existen en CI: aquí no se prueba.
+const sinSecretos = (t: any) => t.mock.method(tokenHelper, "default", async () => "token-de-prueba");
+
 test("el correo de restablecimiento se envía al email de la cuenta (no a una cadena vacía)", async (t) => {
+  sinSecretos(t);
   t.mock.method(Usuario, "findOne", async () => usuarioConCorreo("ana@example.com"));
   t.mock.method(Usuario, "update", async () => [1]);
   const envio = t.mock.method(emailHelper, "default", async () => undefined);
@@ -42,6 +48,7 @@ test("el correo de restablecimiento se envía al email de la cuenta (no a una ca
 });
 
 test("si el correo no se puede enviar responde 500 en vez de aparentar éxito", async (t) => {
+  sinSecretos(t);
   t.mock.method(Usuario, "findOne", async () => usuarioConCorreo("ana@example.com"));
   t.mock.method(Usuario, "update", async () => [1]);
   t.mock.method(emailHelper, "default", async () => {
@@ -56,6 +63,7 @@ test("si el correo no se puede enviar responde 500 en vez de aparentar éxito", 
 });
 
 test("una cuenta sin correo registrado recibe un aviso claro y no se envía nada", async (t) => {
+  sinSecretos(t);
   t.mock.method(Usuario, "findOne", async () => usuarioConCorreo(null));
   const envio = t.mock.method(emailHelper, "default", async () => undefined);
   const res = respuesta();
