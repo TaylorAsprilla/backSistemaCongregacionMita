@@ -29,6 +29,8 @@ export interface InformeSupervisionDTO {
   campo: string | null;
   estado: string;
   periodo: string;
+  /** Solo cuando el dashboard incluye informes de práctica; se muestran con la etiqueta "(práctica)". */
+  es_prueba?: boolean;
 }
 
 export interface InformesSupervisionDTO {
@@ -56,6 +58,11 @@ export interface FiltrosDashboard {
   comparacion: ModoComparacion;
   /** TRIMESTRE (por defecto), SEMESTRE o ANIO. `leerFiltros` siempre lo informa. */
   agrupacion?: Agrupacion;
+  /**
+   * Incluye los informes de práctica (capacitación). Solo lo informa el controlador y solo cuando
+   * es `true`: por defecto el dashboard solo cuenta informes reales. Ver docs/INFORMES-PRUEBA.md.
+   */
+  incluirPruebas?: boolean;
 }
 
 export interface PeriodoDTO {

@@ -16,6 +16,7 @@ import {
   getMisResponsabilidades,
   getInformesPorTrimestreYPais,
   getResumenInforme,
+  limpiarInformesPractica,
   verificarInformeAbierto,
 } from "../controllers/informe.controller";
 
@@ -42,6 +43,13 @@ router.get(
     PERMISO.OBRERO_PAIS,
   ),
   getInformesPorTrimestreYPais,
+);
+// Limpieza de los informes de práctica (capacitación): solo ADMINISTRADOR.
+router.delete(
+  "/practica",
+  validarJWT,
+  exigirPermisos(PERMISO.ADMINISTRADOR),
+  limpiarInformesPractica,
 );
 router.get("/:id/auditoria", validarJWT, getAuditoriaInforme);
 router.get("/:id", validarJWT, getInforme);

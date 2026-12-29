@@ -12,6 +12,7 @@ export const getAsuntosPendientes = async (req: Request, res: Response) => {
         {
           model: Informe,
           as: "informe",
+          where: { es_prueba: false },
           attributes: ["id", "createdAt"],
         },
       ],
@@ -136,6 +137,7 @@ export const getAsuntosPendientesPorUsuario = async (
           as: "informe",
           where: {
             usuario_id: usuarioId,
+            es_prueba: false,
           },
           attributes: ["id", "createdAt"],
         },
@@ -247,6 +249,21 @@ export const copiarAsuntoANuevoInforme = async (
       return res.status(404).json({
         ok: false,
         msg: `No existe un informe con el id ${nuevo_informe_id}`,
+      });
+    }
+
+    // Reales con reales; la práctica solo continúa asuntos de la práctica del mismo obrero.
+    const informeOriginal = await Informe.findByPk(
+      asuntoOriginal.getDataValue("informe_id"),
+    );
+    if (
+      !informeOriginal ||
+      informeOriginal.getDataValue("clave_prueba") !==
+        nuevoInforme.getDataValue("clave_prueba")
+    ) {
+      return res.status(400).json({
+        ok: false,
+        msg: "El asunto original debe pertenecer a un informe del mismo tipo (real o de práctica).",
       });
     }
 

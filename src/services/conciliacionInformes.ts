@@ -58,10 +58,10 @@ const SQL_PERIODO_EFECTIVO =
   "COALESCE(i.periodo, DATE_ADD(MAKEDATE(YEAR(i.createdAt), 1), INTERVAL (QUARTER(i.createdAt) - 1) * 3 MONTH))";
 
 const SQL_FILTRO_ESTADO: Record<EstadoConciliacion, string> = {
-  PENDIENTE: `i.estado <> 'Eliminado'
+  PENDIENTE: `i.es_prueba = 0 AND i.estado <> 'Eliminado'
         AND (i.tipo_congregacion IS NULL OR i.congregacion_id IS NULL)
         AND (i.tipo_congregacion IS NULL OR i.tipo_congregacion <> '${TIPO_NO_ATRIBUIBLE}')`,
-  NO_ATRIBUIBLE: `i.estado <> 'Eliminado' AND i.tipo_congregacion = '${TIPO_NO_ATRIBUIBLE}'`,
+  NO_ATRIBUIBLE: `i.es_prueba = 0 AND i.estado <> 'Eliminado' AND i.tipo_congregacion = '${TIPO_NO_ATRIBUIBLE}'`,
 };
 
 const ORDEN_TIPO: Record<TipoCongregacionInforme, number> = { CONGREGACION: 0, CAMPO: 1, PAIS: 2 };
@@ -379,7 +379,8 @@ export const repositorioConciliacionSql: RepositorioConciliacion = {
       `SELECT COALESCE(SUM(CASE WHEN ${SQL_FILTRO_ESTADO.PENDIENTE} THEN 1 ELSE 0 END), 0) AS pendientes,
               COALESCE(SUM(CASE WHEN ${SQL_FILTRO_ESTADO.NO_ATRIBUIBLE} THEN 1 ELSE 0 END), 0) AS noAtribuibles
          FROM informe i
-        WHERE i.estado <> 'Eliminado'
+        WHERE i.es_prueba = 0
+          AND i.estado <> 'Eliminado'
           AND (i.tipo_congregacion IS NULL OR i.congregacion_id IS NULL)`,
     );
     return { pendientes: Number(fila?.pendientes ?? 0), noAtribuibles: Number(fila?.noAtribuibles ?? 0) };
@@ -449,7 +450,8 @@ export const repositorioConciliacionSql: RepositorioConciliacion = {
       `SELECT i.id, DATE_FORMAT(${SQL_PERIODO_EFECTIVO}, '%Y-%m-%d') AS periodo,
               i.tipo_congregacion, i.congregacion_id
          FROM informe i
-        WHERE i.tipo_congregacion IN ('PAIS', 'CONGREGACION', 'CAMPO')
+        WHERE i.es_prueba = 0
+          AND i.tipo_congregacion IN ('PAIS', 'CONGREGACION', 'CAMPO')
           AND i.congregacion_id IN (:ids)
           AND ${SQL_PERIODO_EFECTIVO} IN (:periodos)`,
       { ids: [...new Set(unidades.map((u) => u.id))], periodos },
@@ -492,7 +494,8 @@ export const repositorioConciliacionSql: RepositorioConciliacion = {
     const [fila] = await seleccionar<{ id: number }>(
       `SELECT i.id
          FROM informe i
-        WHERE i.tipo_congregacion = :tipo
+        WHERE i.es_prueba = 0
+          AND i.tipo_congregacion = :tipo
           AND i.congregacion_id = :unidadId
           AND i.id <> :excluirInformeId
           AND ${SQL_PERIODO_EFECTIVO} = :periodo

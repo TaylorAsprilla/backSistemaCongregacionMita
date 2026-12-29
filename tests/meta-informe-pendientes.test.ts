@@ -52,6 +52,8 @@ test("las metas pendientes se consultan por ámbito y periodo, no por creador", 
     congregacion_id: 7,
     periodo: periodoActual,
     estado: ESTADO_INFORME_ENUM.ABIERTO,
+    es_prueba: false,
+    clave_prueba: 0,
   });
   t.mock.method(
     informeAutorizado,
@@ -86,6 +88,8 @@ test("las metas pendientes se consultan por ámbito y periodo, no por creador", 
     tipo_congregacion: "CONGREGACION",
     congregacion_id: 7,
     periodo: { [Op.lt]: periodoActual },
+    es_prueba: false,
+    clave_prueba: 0,
   });
   assert.deepEqual(whereMetas, {
     informe_id: { [Op.in]: [10, 20] },

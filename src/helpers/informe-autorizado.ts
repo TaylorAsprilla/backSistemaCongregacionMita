@@ -11,6 +11,7 @@ import {
 } from "../services/supervisionPais.authorization";
 import { obtenerContextoObrero } from "../services/supervisionObrero.authorization";
 import { obtenerAmbitosResponsabilidad } from "../services/informeResponsables";
+import { esInformeDePrueba } from "./informePrueba";
 
 type AuthenticatedRequest = Request & { id?: number };
 
@@ -50,6 +51,13 @@ const buscarInformeAutorizado = async (
   const permisos = await permisosDeLaPeticion(req, usuarioId);
   if (permisos.includes(ROLES_ID.ADMINISTRADOR)) {
     return Informe.findOne({ where: { id: informeId } });
+  }
+
+  // Informe de práctica: solo su dueño (o un ADMINISTRADOR, arriba). Ni el Obrero País ni los
+  // demás responsables de la unidad lo ven.
+  const informeBase = await Informe.findOne({ where: { id: informeId } });
+  if (informeBase && esInformeDePrueba(informeBase)) {
+    return Number(informeBase.getDataValue("usuario_id")) === usuarioId ? informeBase : null;
   }
 
   const contexto = await obtenerContextoObreroPais(usuarioId);
@@ -148,6 +156,8 @@ export const esResponsableActualDelInforme = async (
   if (Number(informe.getDataValue("usuario_id")) === usuarioId) return true;
   const permisos = await obtenerPermisosUsuario(usuarioId);
   if (permisos.includes(ROLES_ID.ADMINISTRADOR)) return true;
+  // Un informe de práctica no tiene "responsables vigentes": solo su dueño o un ADMINISTRADOR.
+  if (esInformeDePrueba(informe)) return false;
 
   const tipoCongregacion = informe.getDataValue("tipo_congregacion");
   const congregacionId = Number(informe.getDataValue("congregacion_id"));

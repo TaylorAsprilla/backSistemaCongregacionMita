@@ -107,6 +107,32 @@ SHOW CREATE TABLE cron_envio;
 DROP TABLE cron_envio;
 ```
 
+### 022-informe-prueba.sql
+
+Informes de práctica para capacitar a los obreros (ver `docs/INFORMES-PRUEBA.md`). Agrega a
+`informe` las columnas `es_prueba` (`TINYINT(1) NOT NULL DEFAULT 0`) y `clave_prueba`
+(`INT NOT NULL DEFAULT 0`), reemplaza el índice único `uq_informe_periodo_congregacion` por
+`(periodo, tipo_congregacion, congregacion_id, clave_prueba)` y crea `idx_informe_es_prueba`.
+
+**Orden de despliegue:** aplicar **antes** del backend (el modelo lee y escribe las columnas) y
+antes del frontend.
+
+- No modifica datos: todos los informes existentes quedan con `es_prueba = 0` y `clave_prueba = 0`,
+  así que cada unidad conserva su único informe real por periodo.
+- Es idempotente: cada paso solo actúa si aún no se aplicó. Haga antes una copia de seguridad
+  o un snapshot de RDS (reemplazar el índice único reconstruye parte de la tabla).
+
+**Verificación:**
+
+```sql
+SHOW COLUMNS FROM informe WHERE Field IN ('es_prueba', 'clave_prueba');  -- 2 filas, Null = NO, Default = 0
+SHOW INDEX FROM informe WHERE Key_name = 'uq_informe_periodo_congregacion';  -- 4 columnas
+SELECT COUNT(*) FROM informe WHERE es_prueba <> 0 OR clave_prueba <> 0;  -- 0 al aplicarla
+```
+
+**Rollback:** el script trae las instrucciones al final. Antes de volver al índice de 3 columnas hay
+que borrar los informes de práctica (y sus secciones), porque pueden repetir periodo y unidad.
+
 ### 018-actividad-economica-importe-decimal.sql
 
 Amplía `actividadEconomica.cantidadRecaudada` a `DECIMAL(14,2)`. El modelo la

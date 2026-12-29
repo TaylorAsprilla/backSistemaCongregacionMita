@@ -41,7 +41,12 @@ describe("listado administrativo de informes", () => {
     const { consultar, llamadas } = preparar(2, filas);
     const resultado = await consultar("2026-07-01", "2026-10-01", "", 1, 10);
     assert.equal(resultado.total, 2);
-    assert.equal(resultado.informes, filas);
+    assert.deepEqual(
+      resultado.informes.map(({ es_prueba, ...resto }) => ({ es_prueba, ...resto })),
+      filas.map((fila) => ({ ...fila, es_prueba: false })),
+    );
+    // Por defecto el listado solo cuenta informes reales.
+    for (const llamada of llamadas) assert.match(llamada.sql, /i\.es_prueba = 0/);
     for (const columna of ["tipo_congregacion", "congregacion_id", "nombre_pais", "nombre_congregacion", "nombre_campo"]) {
       assert.ok(llamadas[1].sql.includes(`i.${columna}`));
     }

@@ -239,6 +239,7 @@ export const getMetasPendientesPorUsuario = async (
           as: "informe",
           where: {
             usuario_id: usuarioId,
+            es_prueba: false,
           },
           attributes: ["id", "createdAt"],
         },
@@ -329,6 +330,9 @@ export const getMetasPendientesPorInforme = async (
         tipo_congregacion: tipoCongregacion,
         congregacion_id: congregacionId,
         periodo: { [Op.lt]: periodo },
+        // Reales con reales; la práctica solo arrastra datos de la práctica del propio obrero.
+        es_prueba: informe.getDataValue("es_prueba"),
+        clave_prueba: informe.getDataValue("clave_prueba"),
       },
     });
     const informeIds = informesAnteriores.map((registro) =>
@@ -427,6 +431,8 @@ export const copiarMetaANuevoInforme = async (req: Request, res: Response) => {
         nuevoInforme.getDataValue("tipo_congregacion") ||
       Number(informeOriginal.getDataValue("congregacion_id")) !==
         Number(nuevoInforme.getDataValue("congregacion_id")) ||
+      informeOriginal.getDataValue("clave_prueba") !==
+        nuevoInforme.getDataValue("clave_prueba") ||
       typeof informeOriginal.getDataValue("periodo") !== "string" ||
       typeof nuevoInforme.getDataValue("periodo") !== "string" ||
       informeOriginal.getDataValue("periodo") >=

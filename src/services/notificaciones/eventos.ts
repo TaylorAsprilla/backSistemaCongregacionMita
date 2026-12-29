@@ -70,7 +70,10 @@ const fechaCierrePeriodo = (periodo: string | Date) => {
  * Solo las Congregaciones Ciudad entregan informes trimestrales a efectos de notificación:
  * no se generan avisos de entrega para Campo (ni para otros tipos).
  */
-const esInformeDeCiudad = (informe: any) => informe?.getDataValue("tipo_congregacion") === "CONGREGACION";
+const esInformeDeCiudad = (informe: any) =>
+  informe?.getDataValue("tipo_congregacion") === "CONGREGACION" &&
+  // Los informes de práctica nunca generan avisos.
+  !informe.getDataValue("es_prueba");
 
 /** Confirmación para quien registra el informe, con la fecha límite real del periodo. */
 export const notificarInformeCreado = seguro("informe creado", async (informeId: number) => {
@@ -164,7 +167,7 @@ export const generarRecordatoriosInformePendiente = seguro(
       }),
       Informe.findAll({
         attributes: ["congregacion_id", "estado"],
-        where: { periodo, tipo_congregacion: "CONGREGACION" },
+        where: { periodo, tipo_congregacion: "CONGREGACION", es_prueba: false },
       }),
       Pais.findAll({ attributes: ["id", "pais"], where: { estado: true } }),
     ]);

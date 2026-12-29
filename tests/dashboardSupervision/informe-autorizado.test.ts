@@ -10,6 +10,7 @@ const preparar = (
   paises: number[] | null = null,
   fallo = false,
   propietarioInforme = 1,
+  informeDePrueba = false,
 ) => {
   const llamadas: { where: { id: string; usuario_id?: { in: number[] } } }[] = [];
   const exports: Partial<typeof Autorizacion> = {};
@@ -32,7 +33,10 @@ const preparar = (
               llamadas.push(opciones);
               return {
                 getDataValue: (campo: string) =>
-                  campo === "id" ? 12 : campo === "usuario_id" ? propietarioInforme : null,
+                  campo === "id" ? 12
+                    : campo === "usuario_id" ? propietarioInforme
+                    : campo === "es_prueba" ? informeDePrueba
+                    : null,
               };
             },
           },
@@ -63,6 +67,7 @@ const preparar = (
         case "../services/informeResponsables": return {
           obtenerAmbitosResponsabilidad: async () => [],
         };
+        case "./informePrueba": return require("../../src/helpers/informePrueba");
         default: throw new Error(`Dependencia inesperada: ${nombre}`);
       }
     },
@@ -102,7 +107,30 @@ describe("lectura de informes por rol", () => {
     const prueba = preparar(["2"], [1, 2], false, 8);
     await prueba.consultar(prueba.request(1), "12");
     assert.deepEqual(JSON.parse(JSON.stringify(prueba.paisesConsultados())), [[1, 2]]);
-    assert.deepEqual(JSON.parse(JSON.stringify(prueba.llamadas[0].where.usuario_id)), { in: [1, 8, 9] });
+    const porPropietario = prueba.llamadas.find((llamada) => llamada.where.usuario_id);
+    assert.deepEqual(JSON.parse(JSON.stringify(porPropietario?.where.usuario_id)), { in: [1, 8, 9] });
+  });
+
+  describe("informes de práctica", () => {
+    it("el dueño lo lee", async () => {
+      const prueba = preparar(["4"], null, false, 5, true);
+      assert.ok(await prueba.consultar(prueba.request(5), "12"));
+    });
+
+    it("el Obrero País no lee el de un obrero de su alcance", async () => {
+      const prueba = preparar(["2"], [1], false, 8, true);
+      assert.equal(await prueba.consultar(prueba.request(1), "12"), null);
+    });
+
+    it("otro obrero de la misma unidad tampoco lo lee", async () => {
+      const prueba = preparar(["4"], null, false, 5, true);
+      assert.equal(await prueba.consultar(prueba.request(6), "12"), null);
+    });
+
+    it("el ADMINISTRADOR sí lo lee", async () => {
+      const prueba = preparar(["1"], null, false, 5, true);
+      assert.ok(await prueba.consultar(prueba.request(99), "12"));
+    });
   });
 
   it("no consulta informes sin usuario autenticado", async () => {

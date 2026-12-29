@@ -39,6 +39,9 @@ import {
   TipoCongregacionInforme,
 } from "../services/informeResponsables";
 import { cerrarInformeTransaccional } from "../services/cerrarInforme";
+import { esInformeDePrueba } from "../helpers/informePrueba";
+import db from "../database/connection";
+import InformeAuditoria from "../models/informeAuditoria.model";
 import { obtenerAuditoriaAutorizada } from "../helpers/informeAuditoria";
 import { informeVencido } from "../middlewares/bloquear-informe-cerrado";
 import {
@@ -87,6 +90,8 @@ export const getResumenInforme = async (req: Request, res: Response) => {
   try {
     const whereInforme: any = {
       estado: ESTADO_INFORME_ENUM.ABIERTO,
+      // Sin informeId se busca el informe real; el de práctica se consulta siempre por su id.
+      es_prueba: false,
       [Op.or]: [
         { periodo: fechaInicio },
         {
@@ -217,9 +222,12 @@ export const getInformes = async (req: Request, res: Response) => {
     const filtroUsuarios =
       usuarioIds !== undefined ? usuarioIds : esAdministrador ? undefined : [Number(usuarioId)];
     const informes = await Informe.findAll({
-      ...(filtroUsuarios !== undefined
-        ? { where: { usuario_id: { [Op.in]: filtroUsuarios } } }
-        : {}),
+      where: {
+        es_prueba: false,
+        ...(filtroUsuarios !== undefined
+          ? { usuario_id: { [Op.in]: filtroUsuarios } }
+          : {}),
+      },
       order: [["createdAt", "DESC"]],
     });
 
@@ -265,20 +273,33 @@ export const getMisInformes = async (req: Request, res: Response) => {
         "nombre_congregacion",
         "nombre_campo",
         "fecha_cierre",
+        "es_prueba",
         "createdAt",
         "updatedAt",
       ],
       where: {
-        estado: ESTADO_INFORME_ENUM.CERRADO,
         [Op.or]: [
-          { usuario_id: usuarioId },
-          ...accesoAmbitos,
+          // Informes reales cerrados: propios, de sus unidades o donde fue responsable.
           {
-            id: {
-              [Op.in]: informesHistoricosResponsable.map((registro) =>
-                Number(registro.getDataValue("informe_id")),
-              ),
-            },
+            es_prueba: false,
+            estado: ESTADO_INFORME_ENUM.CERRADO,
+            [Op.or]: [
+              { usuario_id: usuarioId },
+              ...accesoAmbitos,
+              {
+                id: {
+                  [Op.in]: informesHistoricosResponsable.map((registro) =>
+                    Number(registro.getDataValue("informe_id")),
+                  ),
+                },
+              },
+            ],
+          },
+          // Sus propios informes de práctica (abiertos o cerrados), nunca los de otros obreros.
+          {
+            es_prueba: true,
+            usuario_id: usuarioId,
+            estado: { [Op.ne]: ESTADO_INFORME_ENUM.ELIMINADO },
           },
         ],
       },
@@ -325,11 +346,14 @@ export const getMisResponsabilidades = async (req: Request, res: Response) => {
       msg: "El periodo debe estar en formato YYYY-MM-DD.",
     });
   }
+  // `practica=true`: devuelve, por unidad, el informe de práctica propio en lugar del real.
+  const modoPractica = req.query.practica === "true";
 
   try {
     const ambitos = await obtenerAmbitosResponsabilidad(usuarioId);
-    const informesLegados = await Informe.findAll({
+    const informesLegados = modoPractica ? [] : await Informe.findAll({
       where: {
+        es_prueba: false,
         usuario_id: usuarioId,
         periodo,
         tipo_congregacion: null,
@@ -349,6 +373,11 @@ export const getMisResponsabilidades = async (req: Request, res: Response) => {
     const informes = await Informe.findAll({
       where: {
         periodo,
+        es_prueba: modoPractica,
+        // Práctica: solo los propios y no eliminados. Reales: los de la unidad, quienquiera que los haya creado.
+        ...(modoPractica
+          ? { usuario_id: usuarioId, estado: { [Op.ne]: ESTADO_INFORME_ENUM.ELIMINADO } }
+          : {}),
         [Op.or]: ambitos.map(({ tipo_congregacion, congregacion_id }) => ({
           tipo_congregacion,
           congregacion_id,
@@ -604,6 +633,8 @@ export const crearInforme = async (req: Request, res: Response) => {
   const periodoActivo = obtenerPeriodoInformeActivo();
   const periodo = body.periodo || periodoActivo;
   const usuarioAutenticado = (req as AuthenticatedRequest).id;
+  // Informe de práctica (capacitación): propio del obrero, nunca un dato real.
+  const esPrueba = body.es_prueba === true || body.es_prueba === "true";
 
   if (!usuarioAutenticado) {
     return res.status(401).json({ ok: false, msg: "Usuario no autenticado." });
@@ -651,17 +682,23 @@ export const crearInforme = async (req: Request, res: Response) => {
       });
     }
 
+    // Los informes reales y los de práctica no se ven entre sí: el real es único por unidad y
+    // periodo (clave_prueba = 0); el de práctica es único por obrero, unidad y periodo.
+    const clavePrueba = esPrueba ? usuarioAutenticado : 0;
     const informeExistente = await Informe.findOne({
       where: {
         periodo,
         tipo_congregacion: tipoCongregacion,
         congregacion_id: congregacionId,
+        clave_prueba: clavePrueba,
       },
     });
     if (informeExistente) {
       return res.status(409).json({
         ok: false,
-        msg: "Ya existe un informe para esta Congregación y periodo.",
+        msg: esPrueba
+          ? "Ya tiene un informe de práctica para esta Congregación y periodo."
+          : "Ya existe un informe para esta Congregación y periodo.",
         informe: informeExistente,
       });
     }
@@ -676,12 +713,19 @@ export const crearInforme = async (req: Request, res: Response) => {
       nombre_pais: ambito.nombre_pais,
       nombre_congregacion: ambito.nombre_congregacion,
       nombre_campo: ambito.nombre_campo,
+      es_prueba: esPrueba,
+      clave_prueba: clavePrueba,
     });
 
     // Notificación best-effort: nunca altera ni retrasa la creación del informe.
+    // (Los informes de práctica no generan avisos: `esInformeDeCiudad` los descarta.)
     void notificarInformeCreado(Number(informe.getDataValue("id")));
 
-    return res.json({ ok: true, msg: "Informe creado.", informe });
+    return res.json({
+      ok: true,
+      msg: esPrueba ? "Informe de práctica creado." : "Informe creado.",
+      informe,
+    });
   } catch (error) {
     if ((error as { name?: string }).name === "SequelizeUniqueConstraintError") {
       return res.status(409).json({
@@ -840,7 +884,9 @@ export const eliminarInforme = async (req: Request, res: Response) => {
   try {
     const informe = await Informe.findByPk(id);
     if (informe) {
-      if (informe.getDataValue("estado") === ESTADO_INFORME_ENUM.CERRADO) {
+      const esPrueba = esInformeDePrueba(informe);
+      // Un informe de práctica se puede borrar aunque esté cerrado: es solo para ensayar.
+      if (!esPrueba && informe.getDataValue("estado") === ESTADO_INFORME_ENUM.CERRADO) {
         return res.status(409).json({
           ok: false,
           msg: "Los informes cerrados son registros históricos y no se pueden eliminar.",
@@ -857,7 +903,11 @@ export const eliminarInforme = async (req: Request, res: Response) => {
         });
       }
 
-      await informe.update({ estado: ESTADO_INFORME_ENUM.ELIMINADO });
+      await informe.update({
+        estado: ESTADO_INFORME_ENUM.ELIMINADO,
+        // Libera el índice único para que el obrero pueda volver a practicar en esa unidad y periodo.
+        ...(esPrueba ? { clave_prueba: -Number(informe.getDataValue("id")) } : {}),
+      });
 
       res.json({
         ok: true,
@@ -905,6 +955,7 @@ export const verificarInformeAbierto = async (req: Request, res: Response) => {
     const informeAbierto = await Informe.findOne({
       where: {
         usuario_id,
+        es_prueba: false,
         estado: ESTADO_INFORME_ENUM.ABIERTO,
         [Op.or]: [
           { periodo: fechaInicio },
@@ -1084,6 +1135,7 @@ export const getInformesPorTrimestreYPais = async (
           [Op.in]: obrerosArray,
         },
         estado: { [Op.ne]: ESTADO_INFORME_ENUM.ELIMINADO },
+        es_prueba: false,
         ...(!todos_periodos ? { [Op.or]: [
           { periodo },
           {
@@ -1263,6 +1315,61 @@ export const getInformesPorTrimestreYPais = async (
     res.status(500).json({
       msg: "Hable con el administrador",
       error,
+    });
+  }
+};
+
+/**
+ * Borra de forma definitiva todos los informes de práctica y sus secciones, responsables y auditoría.
+ * Solo ADMINISTRADOR (lo exige la ruta). Exige `confirmar=true` para evitar borrados accidentales.
+ * Nunca toca informes reales: todo se acota por `es_prueba = 1`.
+ */
+export const limpiarInformesPractica = async (req: Request, res: Response) => {
+  if (req.query.confirmar !== "true") {
+    return res.status(400).json({
+      ok: false,
+      msg: "Confirme la limpieza con confirmar=true. Se borrarán todos los informes de práctica.",
+    });
+  }
+
+  try {
+    const resultado = await db.transaction(async (transaction) => {
+      const informes = await Informe.findAll({
+        attributes: ["id"],
+        where: { es_prueba: true },
+        transaction,
+      });
+      const ids = informes.map((informe) => Number(informe.getDataValue("id")));
+      if (!ids.length) return { informes: 0 };
+
+      const dondeInforme = { where: { informe_id: { [Op.in]: ids } }, transaction };
+      await Promise.all([
+        Actividad.destroy(dondeInforme),
+        ActividadEconomica.destroy(dondeInforme),
+        ActividadEspiritual.destroy(dondeInforme),
+        AsuntoPendiente.destroy(dondeInforme),
+        Diezmos.destroy(dondeInforme),
+        Logro.destroy(dondeInforme),
+        Meta.destroy(dondeInforme),
+        SituacionVisita.destroy(dondeInforme),
+        Visita.destroy(dondeInforme),
+        InformeResponsable.destroy(dondeInforme),
+        InformeAuditoria.destroy(dondeInforme),
+      ]);
+      await Informe.destroy({ where: { id: { [Op.in]: ids }, es_prueba: true }, transaction });
+      return { informes: ids.length };
+    });
+
+    return res.json({
+      ok: true,
+      msg: `Se borraron ${resultado.informes} informes de práctica.`,
+      ...resultado,
+    });
+  } catch (error) {
+    console.error("Error limpiando los informes de práctica:", error);
+    return res.status(500).json({
+      ok: false,
+      msg: "No fue posible borrar los informes de práctica.",
     });
   }
 };
