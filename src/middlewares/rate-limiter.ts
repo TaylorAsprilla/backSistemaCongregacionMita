@@ -14,6 +14,22 @@ interface RateLimitStore {
 }
 
 /**
+ * IPs exentas de los límites POR IP (p. ej. la red de un taller con muchas personas).
+ * Se define en RATE_LIMIT_IPS_EXENTAS, separadas por comas. No afecta al límite por cuenta.
+ * Solo es fiable si TRUST_PROXY está bien configurado, porque `req.ip` sale de ahí.
+ */
+const normalizarIp = (ip: string) => ip.trim().replace(/^::ffff:/i, "");
+
+export const ipExenta = (ip: string | undefined, lista = process.env.RATE_LIMIT_IPS_EXENTAS): boolean => {
+  if (!ip || !lista) return false;
+  const actual = normalizarIp(ip);
+  return lista
+    .split(",")
+    .map(normalizarIp)
+    .some((permitida) => permitida !== "" && permitida === actual);
+};
+
+/**
  * Rate Limiter Middleware
  *
  * @param maxRequests - Número máximo de requests permitidas
@@ -34,6 +50,7 @@ export const rateLimiter = (
   }, 5 * 60 * 1000).unref();
   return (req: Request, res: Response, next: NextFunction) => {
     const ip = req.ip || "unknown";
+    if (ipExenta(ip)) return next();
     const now = Date.now();
 
     // Inicializar o resetear contador si expiró
