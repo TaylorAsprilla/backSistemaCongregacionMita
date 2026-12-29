@@ -12,12 +12,35 @@ import {
   obtenerListadoInformes,
 } from "../services/dashboardSupervision.service";
 
+import { FiltrosDashboard } from "../types/dashboardSupervision.dto";
+import { incluirPruebasEnDashboard } from "../helpers/informePrueba";
+import {
+  obtenerContextoAutorizacion,
+  PERMISO,
+  tieneAlgunPermiso,
+} from "../services/autorizacion/permisos";
+
 const texto = (valor: unknown) =>
   typeof valor === "string" && valor.trim() ? valor.trim() : undefined;
 
 const entero = (valor: unknown) => {
   const n = Number(valor);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+};
+
+/**
+ * Filtros validados de la petición. Los informes de práctica solo se incluyen si el interruptor
+ * `INFORMES_PRUEBA_EN_ESTADISTICAS` está activo, o si un ADMINISTRADOR lo pide con `incluir_pruebas=true`.
+ * Cualquier otro usuario que envíe el parámetro lo ve ignorado.
+ */
+const filtrosDe = async (req: Request): Promise<FiltrosDashboard> => {
+  const filtros = leerFiltros(req.query);
+  const esAdministrador = tieneAlgunPermiso(await obtenerContextoAutorizacion(req), [
+    PERMISO.ADMINISTRADOR,
+  ]);
+  return incluirPruebasEnDashboard(req.query.incluir_pruebas, esAdministrador)
+    ? { ...filtros, incluirPruebas: true }
+    : filtros;
 };
 
 const manejar =
@@ -40,7 +63,7 @@ const manejar =
 export const getFiltros = manejar(async () => ({ filtros: await obtenerFiltrosDisponibles() }));
 
 export const getInformes = manejar(async (req) => ({
-  informes: await obtenerListadoInformes(leerFiltros(req.query), {
+  informes: await obtenerListadoInformes(await filtrosDe(req), {
     busqueda: texto(req.query.busqueda),
     pagina: entero(req.query.pagina),
     porPagina: entero(req.query.porPagina),
@@ -48,22 +71,22 @@ export const getInformes = manejar(async (req) => ({
 }));
 
 export const getResumen = manejar(async (req) => ({
-  resumen: await obtenerResumen(leerFiltros(req.query)),
+  resumen: await obtenerResumen(await filtrosDe(req)),
 }));
 
 export const getTendencias = manejar(async (req) => ({
-  tendencias: await obtenerTendencias(leerFiltros(req.query)),
+  tendencias: await obtenerTendencias(await filtrosDe(req)),
 }));
 
 export const getAlertas = manejar(async (req) => ({
-  alertas: await obtenerAlertas(leerFiltros(req.query), {
+  alertas: await obtenerAlertas(await filtrosDe(req), {
     tipo: texto(req.query.tipo),
     nivel: texto(req.query.nivel),
   }),
 }));
 
 export const getUnidades = manejar(async (req) => ({
-  unidades: await obtenerUnidades(leerFiltros(req.query), {
+  unidades: await obtenerUnidades(await filtrosDe(req), {
     busqueda: texto(req.query.busqueda),
     tipo: texto(req.query.tipo),
     estado: texto(req.query.estado),
@@ -76,7 +99,7 @@ export const getUnidades = manejar(async (req) => ({
 }));
 
 export const getEstadoCongregaciones = manejar(async (req) =>
-  obtenerEstadoCongregaciones(leerFiltros(req.query), {
+  obtenerEstadoCongregaciones(await filtrosDe(req), {
     busqueda: texto(req.query.busqueda),
     solo: texto(req.query.solo),
     tipo: texto(req.query.tipo),
@@ -87,7 +110,7 @@ export const getEstadoCongregaciones = manejar(async (req) =>
 
 export const getDetalleUnidad = manejar(async (req) => ({
   detalle: await obtenerDetalleUnidad(
-    leerFiltros(req.query),
+    await filtrosDe(req),
     String(req.params.tipo).toUpperCase(),
     Number(req.params.id),
   ),

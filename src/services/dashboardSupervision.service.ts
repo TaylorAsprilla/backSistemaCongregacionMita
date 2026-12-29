@@ -677,7 +677,7 @@ const construirDataset = async (filtros: FiltrosDashboard): Promise<Dataset> => 
 
   const [informes, usuarios, sinAmbito] = await Promise.all([
     consultas.obtenerInformes(idsObreros, fechaInicioPeriodo(inicio), finExclusivo,
-      unidades.map((u) => ({ tipo: u.ref.tipo, id: u.ref.id }))),
+      unidades.map((u) => ({ tipo: u.ref.tipo, id: u.ref.id })), filtros.incluirPruebas === true),
     consultas.obtenerUsuarios(idsObreros),
     consultas.obtenerInformesSinAmbito(fechaInicioPeriodo(inicio), finExclusivo),
   ]);
@@ -796,6 +796,7 @@ export const obtenerListadoInformes = async (
       DASHBOARD_SUPERVISION_CONFIG.paginacion.porPaginaMaximo,
     ),
     usuarios,
+    filtros.incluirPruebas === true,
   );
   const unidadesPorClave = new Map(
     unidades.map((unidad) => [`${unidad.ref.tipo}:${unidad.ref.id}`, unidad.ref]),

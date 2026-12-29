@@ -55,6 +55,19 @@ const Informe = db.define(
       type: DataTypes.INTEGER,
       allowNull: true,
     },
+    // Informe de práctica (capacitación): nunca es un dato real. Ver docs/INFORMES-PRUEBA.md.
+    es_prueba: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
+    // 0 en los informes reales; id del obrero en los de práctica (un informe de práctica por
+    // obrero, unidad y periodo). Al eliminar uno de práctica pasa a `-id` para liberar el índice.
+    clave_prueba: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      defaultValue: 0,
+    },
   },
   {
     freezeTableName: true,
@@ -63,7 +76,7 @@ const Informe = db.define(
       {
         name: "uq_informe_periodo_congregacion",
         unique: true,
-        fields: ["periodo", "tipo_congregacion", "congregacion_id"],
+        fields: ["periodo", "tipo_congregacion", "congregacion_id", "clave_prueba"],
       },
     ],
   },

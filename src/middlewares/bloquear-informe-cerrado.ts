@@ -4,11 +4,14 @@ import Informe from "../models/informe.model";
 import { ESTADO_INFORME_ENUM } from "../enum/informe.enum";
 import { obtenerFechaCierreInforme } from "../helpers/periodoInforme";
 import { cerrarInformeTransaccional } from "../services/cerrarInforme";
+import { esInformeDePrueba } from "../helpers/informePrueba";
 
 export function informeVencido(
   informe: Model,
   ahora: Date = new Date(),
 ): boolean {
+  // Los informes de práctica no vencen: se cierran a mano o los borra el ADMINISTRADOR.
+  if (esInformeDePrueba(informe)) return false;
   const valorPeriodo =
     informe.getDataValue("periodo") ?? informe.getDataValue("createdAt");
   if (!valorPeriodo) return false;

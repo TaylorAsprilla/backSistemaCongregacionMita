@@ -533,6 +533,8 @@ export const getUsuariosCompleto = async (req: CustomRequest, res: Response) => 
           model: Informe,
           as: "informes",
           required: false,
+          // Los informes de práctica no cuentan como actividad real del usuario.
+          where: { es_prueba: false },
           attributes: ["id", "usuario_id", "estado", "createdAt", "updatedAt"],
         },
         // =================================================================

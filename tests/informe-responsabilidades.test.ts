@@ -103,6 +103,7 @@ test("la clave única del modelo impide duplicar periodo y Congregación por res
     "periodo",
     "tipo_congregacion",
     "congregacion_id",
+    "clave_prueba",
   ]);
 });
 

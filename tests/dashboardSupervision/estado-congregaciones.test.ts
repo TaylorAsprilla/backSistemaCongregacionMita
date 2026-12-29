@@ -445,6 +445,12 @@ const cargarControlador = <T>(ruta: string) => {
           paisPerteneceAlAlcance: (id: number, paises: number[]) => paises.includes(id),
         };
         case "../models/campo.model": return { findByPk: async () => null };
+        case "../helpers/informePrueba": return require("../../src/helpers/informePrueba");
+        case "../services/autorizacion/permisos": return {
+          PERMISO: { ADMINISTRADOR: "ADMINISTRADOR" },
+          obtenerContextoAutorizacion: async (req: { esAdmin?: boolean }) => ({ esAdmin: Boolean(req.esAdmin) }),
+          tieneAlgunPermiso: (contexto: { esAdmin: boolean }) => contexto.esAdmin,
+        };
         default: return {};
       }
     },

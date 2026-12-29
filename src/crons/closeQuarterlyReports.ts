@@ -19,6 +19,8 @@ const closeExpiredQuarterlyReports = async () => {
     const informesAbiertos = await Informe.findAll({
       where: {
         estado: ESTADO_INFORME_ENUM.ABIERTO,
+        // Los informes de práctica no vencen ni se cierran solos.
+        es_prueba: false,
       },
     });
 

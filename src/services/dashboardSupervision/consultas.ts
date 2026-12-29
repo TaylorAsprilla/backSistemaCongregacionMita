@@ -147,6 +147,7 @@ export const obtenerListadoInformes = async (
   pagina: number,
   porPagina: number,
   usuarios?: number[],
+  incluirPruebas = false,
 ): Promise<Omit<InformesSupervisionDTO, "informes"> & {
   informes: FilaListadoInforme[];
 }> => {
@@ -154,6 +155,7 @@ export const obtenerListadoInformes = async (
   const desde = `FROM informe i
     LEFT JOIN usuario u ON u.id = i.usuario_id
     WHERE i.estado <> 'Eliminado'
+      ${incluirPruebas ? "" : "AND i.es_prueba = 0"}
       ${usuarios !== undefined ? (usuarios.length ? "AND i.usuario_id IN (:usuarios)" : "AND 1 = 0") : ""}
       AND ${SQL_PERIODO_INFORME} >= :inicio AND ${SQL_PERIODO_INFORME} < :fin
       AND (:busqueda = '' OR LOCATE(LOWER(:busqueda), LOWER(${nombre})) > 0
@@ -166,12 +168,18 @@ export const obtenerListadoInformes = async (
   const informes = await seleccionar<FilaListadoInforme>(
     `SELECT i.id, i.usuario_id, ${nombre} AS obrero, i.estado,
        i.tipo_congregacion, i.congregacion_id,
-       i.nombre_pais, i.nombre_congregacion, i.nombre_campo,
+       i.nombre_pais, i.nombre_congregacion, i.nombre_campo, i.es_prueba,
        DATE_FORMAT(${SQL_PERIODO_INFORME}, '%Y-%m-%d') AS periodo
      ${desde} ORDER BY obrero, i.id DESC LIMIT :limite OFFSET :offset`,
     { ...replacements, limite: porPagina, offset: (paginaActual - 1) * porPagina },
   );
-  return { informes, total, pagina: paginaActual, porPagina, totalPaginas };
+  return {
+    informes: informes.map((fila) => ({ ...fila, es_prueba: Boolean(Number(fila.es_prueba)) })),
+    total,
+    pagina: paginaActual,
+    porPagina,
+    totalPaginas,
+  };
 };
 
 /** Informes no eliminados del ámbito indicado (o de los usuarios si no se proporciona ámbito). */
@@ -180,6 +188,7 @@ export const obtenerInformes = async (
   inicio: string,
   finExclusivo: string,
   ambitos?: { tipo: string; id: number }[],
+  incluirPruebas = false,
 ): Promise<FilaInforme[]> => {
   if (ambitos ? !ambitos.length : !usuarios.length) return [];
   const replacements: Record<string, unknown> = { usuarios, inicio, fin: finExclusivo };
@@ -200,6 +209,7 @@ export const obtenerInformes = async (
          FROM informe i
         WHERE (${alcance})
           AND i.estado <> 'Eliminado'
+          ${incluirPruebas ? "" : "AND i.es_prueba = 0"}
           AND ${SQL_PERIODO_INFORME} >= :inicio
           AND ${SQL_PERIODO_INFORME} < :fin`,
       replacements,
@@ -238,6 +248,7 @@ export const obtenerInformesSinAmbito = async (
     `SELECT DATE_FORMAT(${SQL_PERIODO_INFORME}, '%Y-%m-%d') AS periodo, COUNT(*) AS cantidad
        FROM informe i
       WHERE i.estado <> 'Eliminado'
+        AND i.es_prueba = 0
         AND (i.tipo_congregacion IS NULL
           OR (i.congregacion_id IS NULL AND i.tipo_congregacion <> :noAtribuible))
         AND ${SQL_PERIODO_INFORME} >= :inicio AND ${SQL_PERIODO_INFORME} < :fin
