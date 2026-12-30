@@ -7,8 +7,10 @@ import {
   armarResumenCenso,
   contarCensoPorEstado,
   leerEstadoCenso,
+  leerEstadoCensoDeObrero,
   pideCensoDeEliminados,
   prepararListaCenso,
+  prepararListaCensoDeObrero,
   seIndicoEstadoCenso,
 } from "../src/services/censoEstado";
 
@@ -125,4 +127,36 @@ test("la sección de eliminados trae fecha y quién eliminó (el último registr
   assert.equal(lista[1].fechaEliminacion, null);
   assert.equal(lista[1].eliminadoPor, null);
   assert.equal("fechaTranscendio" in lista[0], false);
+});
+
+test("el censo de un obrero admite ELIMINADO y TRANSCENDIO; cualquier otro valor son los activos", () => {
+  assert.equal(leerEstadoCensoDeObrero("ELIMINADO"), "ELIMINADO");
+  assert.equal(leerEstadoCensoDeObrero(" eliminado "), "ELIMINADO");
+  assert.equal(leerEstadoCensoDeObrero("TRANSCENDIO"), "TRANSCENDIO");
+  assert.equal(leerEstadoCensoDeObrero(undefined), "ACTIVO");
+  assert.equal(leerEstadoCensoDeObrero("OTRO"), "ACTIVO");
+});
+
+test("la lista de eliminados de un obrero trae la fecha pero nunca quién eliminó", async (t) => {
+  t.mock.method(AuditoriaUsuario, "findAll", async () => [
+    { usuario_id: 5, usuarioQueRegistra_id: 9, createdAt: "2026-05-01T10:00:00.000Z" },
+  ]);
+  t.mock.method(Usuario, "findAll", async () => [
+    { id: 9, primerNombre: "Luis", segundoNombre: "", primerApellido: "Gómez", segundoApellido: null, numeroCelular: "+573001112233" },
+  ]);
+  const lista: any[] = await prepararListaCensoDeObrero([fila({ id: 5 })], "ELIMINADO" as any);
+
+  assert.equal(lista[0].fechaEliminacion, "2026-05-01T10:00:00.000Z");
+  assert.equal("eliminadoPor" in lista[0], false, "el actor de la eliminación es solo del ADMINISTRADOR");
+});
+
+test("la lista de transcendidos de un obrero conserva quién lo registró", async (t) => {
+  t.mock.method(AuditoriaUsuario, "findAll", async () => [
+    { usuario_id: 5, usuarioQueRegistra_id: 9, createdAt: "2026-05-01T10:00:00.000Z" },
+  ]);
+  t.mock.method(Usuario, "findAll", async () => [
+    { id: 9, primerNombre: "Luis", segundoNombre: "", primerApellido: "Gómez", segundoApellido: null, numeroCelular: null },
+  ]);
+  const lista: any[] = await prepararListaCensoDeObrero([fila({ id: 5 })], "TRANSCENDIO" as any);
+  assert.equal(lista[0].transcendidoPor.id, 9);
 });

@@ -35,6 +35,13 @@ export const leerEstadoCenso = (valor: unknown): EstadoCenso =>
     ? ESTADO_USUARIO_ENUM.TRANSCENDIO
     : ESTADO_USUARIO_ENUM.ACTIVO;
 
+/**
+ * Lee `?estado=` en el censo de un obrero: admite ELIMINADO además de TRANSCENDIO. El ámbito del obrero lo
+ * delimita la sesión (nunca el cliente), así que ve los eliminados solo de su propio censo.
+ */
+export const leerEstadoCensoDeObrero = (valor: unknown): EstadoCensoGeneral =>
+  pideCensoDeEliminados(valor) ? ESTADO_USUARIO_ENUM.ELIMINADO : leerEstadoCenso(valor);
+
 /** ¿Se pidió expresamente un estado? (el censo del ayudante no filtra si no se pide). */
 export const seIndicoEstadoCenso = (valor: unknown): boolean => String(valor ?? "").trim() !== "";
 
@@ -148,6 +155,22 @@ export const agregarFechaTranscendio = <T extends { toJSON: () => any }>(usuario
  */
 export const agregarFechaEliminacion = <T extends { toJSON: () => any }>(usuarios: T[]) =>
   agregarFechaYActor(usuarios, AUDITORIAUSUARIO_ENUM.ELIMINACION, "fechaEliminacion", "eliminadoPor");
+
+/**
+ * Lista del censo de un obrero: igual que `prepararListaCenso`, pero en eliminados conserva la fecha y
+ * descarta quién eliminó (`eliminadoPor`), dato de auditoría que solo ve el ADMINISTRADOR.
+ */
+export const prepararListaCensoDeObrero = async <T extends { toJSON: () => any }>(
+  usuarios: T[],
+  estado: EstadoCensoGeneral,
+) => {
+  const lista = await prepararListaCenso(usuarios, estado);
+  if (estado !== ESTADO_USUARIO_ENUM.ELIMINADO) return lista;
+  return lista.map((usuario: any) => {
+    const { eliminadoPor, ...resto } = usuario;
+    return resto;
+  });
+};
 
 /** Lista para responder: en la sección de transcendidos incluye la fecha. */
 export const prepararListaCenso = async <T extends { toJSON: () => any }>(

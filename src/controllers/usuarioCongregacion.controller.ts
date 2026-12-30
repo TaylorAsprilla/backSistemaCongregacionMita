@@ -12,8 +12,8 @@ import { CustomRequest } from "../middlewares/validar-jwt";
 import { obtenerAmbitoCenso, unidadEnAmbito } from "../services/autorizacion/ambito";
 import {
   contarCensoPorEstado,
-  leerEstadoCenso,
-  prepararListaCenso,
+  leerEstadoCensoDeObrero,
+  prepararListaCensoDeObrero,
 } from "../services/censoEstado";
 
 /**
@@ -30,8 +30,8 @@ const resolverObreroConsultado = async (req: CustomRequest): Promise<number | nu
 export const getUsuariosPorPais = async (req: CustomRequest, res: Response) => {
   try {
     const idUsuario = await resolverObreroConsultado(req);
-    // `?estado=TRANSCENDIO` devuelve la sección de feligreses que transcendieron.
-    const estadoCenso = leerEstadoCenso(req.query.estado);
+    // `?estado=TRANSCENDIO` o `?estado=ELIMINADO` devuelven esas secciones, solo del censo del obrero.
+    const estadoCenso = leerEstadoCensoDeObrero(req.query.estado);
 
     if (!idUsuario || isNaN(idUsuario)) {
       return res.status(400).json({
@@ -137,10 +137,10 @@ export const getUsuariosPorPais = async (req: CustomRequest, res: Response) => {
 
     return res.json({
       ok: true,
-      usuarios: await prepararListaCenso(rows, estadoCenso),
+      usuarios: await prepararListaCensoDeObrero(rows, estadoCenso),
       totalUsuarios: count,
       estado: estadoCenso,
-      resumen: await contarCensoPorEstado({ id: { [Op.in]: usuarioIds } }),
+      resumen: await contarCensoPorEstado({ id: { [Op.in]: usuarioIds } }, true),
       msg: `Se encontraron ${count} feligreses en los países asignados al usuario con id ${idUsuario}.`,
     });
   } catch (error) {
@@ -159,8 +159,8 @@ export const getUsuariosPorCongregacion = async (
 ) => {
   try {
     const idUsuario = await resolverObreroConsultado(req);
-    // `?estado=TRANSCENDIO` devuelve la sección de feligreses que transcendieron.
-    const estadoCenso = leerEstadoCenso(req.query.estado);
+    // `?estado=TRANSCENDIO` o `?estado=ELIMINADO` devuelven esas secciones, solo del censo del obrero.
+    const estadoCenso = leerEstadoCensoDeObrero(req.query.estado);
 
     // Validar si se proporcionó un ID válido
     if (!idUsuario || isNaN(idUsuario)) {
@@ -305,10 +305,10 @@ export const getUsuariosPorCongregacion = async (
 
     return res.json({
       ok: true,
-      usuarios: await prepararListaCenso(rows, estadoCenso),
+      usuarios: await prepararListaCensoDeObrero(rows, estadoCenso),
       totalUsuarios: count,
       estado: estadoCenso,
-      resumen: await contarCensoPorEstado({ id: { [Op.in]: usuarioIds } }),
+      resumen: await contarCensoPorEstado({ id: { [Op.in]: usuarioIds } }, true),
       msg: `Se encontraron ${count} feligreses en los países, congregaciones y campos asignados al usuario con id ${idUsuario}.`,
     });
   } catch (error) {
