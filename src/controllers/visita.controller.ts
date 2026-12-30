@@ -2,6 +2,26 @@ import { Request, Response } from "express";
 import Visita from "../models/visita.model";
 import { obtenerInformeAutorizado } from "../helpers/informe-autorizado";
 
+const CAMPOS_DIACONIZAS = [
+  "visitasHogaresDiaconizas",
+  "referidasOotsDiaconizas",
+  "visitaHospitalDiaconizas",
+  "visitaRemotaDiaconizas",
+] as const;
+
+/** Los contadores de diaconizas son opcionales: vacío o ausente se guarda como 0, nunca como null. */
+const normalizarContadoresDiaconizas = (body: Record<string, any>): Record<string, any> => {
+  const normalizado = { ...body };
+  for (const campo of CAMPOS_DIACONIZAS) {
+    if (!(campo in normalizado)) continue;
+    const valor = Number(normalizado[campo]);
+    normalizado[campo] = normalizado[campo] === null || normalizado[campo] === "" || !Number.isFinite(valor) || valor < 0
+      ? 0
+      : Math.trunc(valor);
+  }
+  return normalizado;
+};
+
 export const getVisitasPorInforme = async (req: Request, res: Response) => {
   const { informeId } = req.params;
 
@@ -87,7 +107,7 @@ export const crearVisita = async (req: Request, res: Response) => {
     //                          Guardar Visita
     // =======================================================================
 
-    const visita = Visita.build(body);
+    const visita = Visita.build(normalizarContadoresDiaconizas(body));
     await visita.save();
 
     res.json({
@@ -120,7 +140,7 @@ export const actualizarVisita = async (req: Request, res: Response) => {
     //                          Actualizar Visita
     // =======================================================================
 
-    const visitaActualizada = await visita.update(body, { new: true });
+    const visitaActualizada = await visita.update(normalizarContadoresDiaconizas(body));
     res.json({
       ok: true,
       msg: "Visita Actualizada",

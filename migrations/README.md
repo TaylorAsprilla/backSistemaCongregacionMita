@@ -107,6 +107,20 @@ SHOW CREATE TABLE cron_envio;
 DROP TABLE cron_envio;
 ```
 
+### 023-visita-diaconizas.sql
+
+**Descripción:**
+
+- Agrega a `visita` los contadores `visitasHogaresDiaconizas`, `referidasOotsDiaconizas`, `visitaHospitalDiaconizas` y `visitaRemotaDiaconizas` (`INT NOT NULL DEFAULT 0`).
+- Las columnas existentes pasan a significar «realizadas por el Obrero encargado»; los registros históricos quedan con 0 en diaconizas.
+- Es idempotente. Aplicar **antes** del backend; el Dashboard de Supervisión suma ambos contadores.
+
+**Verificación:**
+
+```sql
+SHOW COLUMNS FROM visita LIKE '%Diaconizas';
+```
+
 ### 022-informe-prueba.sql
 
 Informes de práctica para capacitar a los obreros (ver `docs/INFORMES-PRUEBA.md`). Agrega a

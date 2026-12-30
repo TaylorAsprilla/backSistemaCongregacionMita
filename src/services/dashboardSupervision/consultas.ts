@@ -292,10 +292,10 @@ export const obtenerVisitas = async (informes: number[]): Promise<FilaVisita[]> 
   return (
     await seleccionar<any>(
       `SELECT informe_id, COUNT(*) AS registros,
-              SUM(COALESCE(visitasHogares, 0)) AS hogares,
-              SUM(COALESCE(visitaHospital, 0)) AS hospital,
-              SUM(COALESCE(visitaRemota, 0)) AS remotas,
-              SUM(COALESCE(referidasOots, 0)) AS referidas
+              SUM(COALESCE(visitasHogares, 0) + COALESCE(visitasHogaresDiaconizas, 0)) AS hogares,
+              SUM(COALESCE(visitaHospital, 0) + COALESCE(visitaHospitalDiaconizas, 0)) AS hospital,
+              SUM(COALESCE(visitaRemota, 0) + COALESCE(visitaRemotaDiaconizas, 0)) AS remotas,
+              SUM(COALESCE(referidasOots, 0) + COALESCE(referidasOotsDiaconizas, 0)) AS referidas
          FROM visita
         WHERE informe_id IN (:informes) AND COALESCE(estado, 1) = 1
         GROUP BY informe_id`,

@@ -25,6 +25,27 @@ const Visita = db.define(
       allowNull: false,
       defaultValue: 0,
     },
+    // Visitas realizadas por las diaconizas. Las columnas de arriba son las del Obrero encargado.
+    visitasHogaresDiaconizas: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      defaultValue: 0,
+    },
+    referidasOotsDiaconizas: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      defaultValue: 0,
+    },
+    visitaHospitalDiaconizas: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      defaultValue: 0,
+    },
+    visitaRemotaDiaconizas: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      defaultValue: 0,
+    },
     observaciones: {
       type: DataTypes.TEXT,
     },
